@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="1" systemVersion="1" minimumToolsVersion="Automatic" sourceLanguage="Swift" usedWithCloudKit="YES" userDefinedModelVersionIdentifier="">
+    <!-- Clientes y proveedores. tipo: "cliente" | "proveedor". El saldo se calcula, no se guarda. -->
+    <entity name="Contacto" representedClassName="Contacto" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String" defaultValueString=""/>
+        <attribute name="telefono" optional="YES" attributeType="String"/>
+        <attribute name="tipo" optional="YES" attributeType="String" defaultValueString="cliente"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="negocio" optional="YES" attributeType="String"/>
+        <attribute name="telefono2" optional="YES" attributeType="String"/>
+        <attribute name="correo" optional="YES" attributeType="String"/>
+        <attribute name="direccion" optional="YES" attributeType="String"/>
+        <attribute name="ciudad" optional="YES" attributeType="String"/>
+        <attribute name="limiteCredito" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="foto" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+        <attribute name="activo" optional="YES" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="ventas" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Venta" inverseName="cliente" inverseEntity="Venta"/>
+        <relationship name="compras" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Compra" inverseName="proveedor" inverseEntity="Compra"/>
+        <relationship name="abonos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="contacto" inverseEntity="Abono"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="contactos" inverseEntity="Empresa"/>
+    </entity>
+
+    <!-- estado: "activa" | "editada" | "cancelada". Nunca se borra: se cancela. -->
+    <entity name="Venta" representedClassName="Venta" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="total" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="cliente" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="ventas" inverseEntity="Contacto"/>
+        <relationship name="lineas" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Linea" inverseName="venta" inverseEntity="Linea"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="ventas" inverseEntity="Empresa"/>
+    </entity>
+
+    <entity name="Compra" representedClassName="Compra" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="total" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="proveedor" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="compras" inverseEntity="Contacto"/>
+        <relationship name="lineas" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Linea" inverseName="compra" inverseEntity="Linea"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="compras" inverseEntity="Empresa"/>
+    </entity>
+
+    <!-- Renglón de una venta o compra.
+         producto: "cuartoRes" (descuenta cuartos) | "kilosRes" (carne suelta, no descuenta cuartos) | "puerco"
+         importe = kilos * precioKilo -->
+    <entity name="Linea" representedClassName="Linea" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="producto" optional="YES" attributeType="String" defaultValueString="cuartoRes"/>
+        <attribute name="cuartos" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="kilos" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="precioKilo" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="importe" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="orden" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+        <relationship name="venta" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Venta" inverseName="lineas" inverseEntity="Venta"/>
+        <relationship name="compra" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Compra" inverseName="lineas" inverseEntity="Compra"/>
+    </entity>
+
+    <!-- Abonos a la deuda general (no a notas).
+         direccion: "cobro" (cliente nos paga) | "pago" (le pagamos al proveedor)
+         formaPago: "efectivo" | "transferencia" | "cheque" | "otro" -->
+    <entity name="Abono" representedClassName="Abono" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="monto" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="direccion" optional="YES" attributeType="String" defaultValueString="cobro"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="contacto" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="abonos" inverseEntity="Contacto"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="abonos" inverseEntity="Empresa"/>
+    </entity>
+
+    <!-- categoria: "diesel" | "luz" | "gas" | "comida" | "arreglos" | "otro" -->
+    <entity name="Gasto" representedClassName="Gasto" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="categoria" optional="YES" attributeType="String" defaultValueString="otro"/>
+        <attribute name="concepto" optional="YES" attributeType="String"/>
+        <attribute name="monto" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="gastos" inverseEntity="Empresa"/>
+    </entity>
+
+    <!-- Bitácora de todo lo que pasa: quién, cuándo y qué.
+         accion: "creó" | "editó" | "canceló"
+         entidad: "Venta" | "Compra" | "Abono" | "Gasto" | "Contacto"
+         detalle: resumen legible del cambio (antes → después) -->
+    <entity name="Bitacora" representedClassName="Bitacora" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="usuario" optional="YES" attributeType="String"/>
+        <attribute name="accion" optional="YES" attributeType="String"/>
+        <attribute name="entidad" optional="YES" attributeType="String"/>
+        <attribute name="referenciaID" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="detalle" optional="YES" attributeType="String"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="bitacora" inverseEntity="Empresa"/>
+    </entity>
+    <!-- Raíz del negocio: todo cuelga de aquí para poder compartirlo completo por iCloud. -->
+    <entity name="Empresa" representedClassName="Empresa" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="contactos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Contacto" inverseName="empresa" inverseEntity="Contacto"/>
+        <relationship name="ventas" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Venta" inverseName="empresa" inverseEntity="Venta"/>
+        <relationship name="compras" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Compra" inverseName="empresa" inverseEntity="Compra"/>
+        <relationship name="abonos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="empresa" inverseEntity="Abono"/>
+        <relationship name="gastos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Gasto" inverseName="empresa" inverseEntity="Gasto"/>
+        <relationship name="bitacora" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Bitacora" inverseName="empresa" inverseEntity="Bitacora"/>
+    </entity>
+</model>
