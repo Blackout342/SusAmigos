@@ -5,10 +5,12 @@
 
 import SwiftUI
 import CoreData
+import UserNotifications
 
 struct CierreDiaView: View {
     let dia: Date
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
     @State private var r: ResumenCierre?
     @State private var imprimir = false
@@ -25,6 +27,7 @@ struct CierreDiaView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button { imprimir = true } label: { Label("Imprimir", systemImage: "printer") }
                         .disabled(r == nil)
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $imprimir) {
@@ -97,15 +100,24 @@ struct CierreAjustes: View {
     @State private var activo = CierreDia.activo
     @State private var hora = Calendar.current.date(byAdding: .minute, value: CierreDia.minutos,
                                                     to: Calendar.current.startOfDay(for: .now)) ?? .now
+    @State private var explicar = false
+    @State private var comoActivar = false
+    #if DEBUG
     @State private var probado = false
+    #endif
 
     var body: some View {
         Form {
             Section {
                 Toggle("Mandar el cierre del día", isOn: $activo)
                     .onChange(of: activo) { _, on in
-                        CierreDia.activo = on
-                        Task { if on { _ = await CierreDia.pedirPermiso() }; await CierreDia.programar() }
+                        if on {
+                            // El permiso se pide después de este aviso, no al abrir la app.
+                            explicar = true
+                        } else {
+                            CierreDia.activo = false
+                            Task { await CierreDia.programar() }
+                        }
                     }
                 if activo {
                     DatePicker("Hora", selection: $hora, displayedComponents: .hourAndMinute)
@@ -118,14 +130,42 @@ struct CierreAjustes: View {
             } footer: {
                 Text("Llega una notificación con lo vendido, lo cobrado, lo que debería haber en caja y quién quedó debiendo. Al tocarla se abre el cierre completo para imprimirlo.")
             }
+            #if DEBUG
             Section {
                 Button(probado ? "Enviada: llega en 5 segundos" : "Probar ahora", systemImage: "bell.badge") {
                     probado = true
                     Task { await CierreDia.probar() }
                 }
             }
+            #endif
         }
         .formStyle(.grouped)
         .navigationTitle("Cierre del día")
+        .alert("Aviso de cierre", isPresented: $explicar) {
+            Button("Activar") { Task { await activarAviso() } }
+            Button("Ahora no", role: .cancel) { activo = false }
+        } message: {
+            Text("A la hora que elijas, la app te avisa con lo vendido, lo cobrado y lo que debería haber en caja. Para eso necesita permiso de notificaciones.")
+        }
+        .alert("Notificaciones desactivadas", isPresented: $comoActivar) {
+            Button("Abrir Configuración") { CierreDia.abrirConfiguracion() }
+            Button("Cerrar", role: .cancel) {}
+        } message: {
+            Text("Actívalas en Configuración → Notificaciones → Sus Amigos, y vuelve a encender el aviso de cierre.")
+        }
+    }
+
+    /// Pide el permiso solo después de que el usuario leyó para qué sirve.
+    private func activarAviso() async {
+        let concedido = await CierreDia.pedirPermiso()
+        let estado = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        if concedido || estado == .authorized || estado == .provisional {
+            CierreDia.activo = true
+            await CierreDia.programar()
+        } else {
+            activo = false
+            CierreDia.activo = false
+            comoActivar = true
+        }
     }
 }

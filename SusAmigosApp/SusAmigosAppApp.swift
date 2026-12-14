@@ -15,15 +15,16 @@ struct SusAmigosAppApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
 
-    let persistenceController = PersistenceController.shared
+    @State private var persistencia = PersistenceController.shared
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environment(\.managedObjectContext, persistenceController.container.viewContext)
+                // Al cambiar de store (local, iCloud o demo) las listas se rearman con ese contexto.
+                .id(ObjectIdentifier(persistencia.contextoActivo))
+                .environment(\.managedObjectContext, persistencia.contextoActivo)
+                .environment(\.repositorio, CoreDataRepositorio())
                 .task {
-                    Respaldo.automatico(ctx: persistenceController.container.viewContext)
-                    Sincronizacion.shared.iniciar()
                     AvisoCierre.shared.iniciar()
                 }
                 .modifier(AplicarPreferencias())
@@ -34,17 +35,16 @@ struct SusAmigosAppApp: App {
     }
 }
 
-/// Recibe las invitaciones de iCloud ("te compartieron el negocio").
-enum Invitaciones {
-    static func aceptar(_ metadata: CKShare.Metadata) {
-        Task { try? await PersistenceController.shared.aceptar(metadata) }
-    }
-}
-
 #if canImport(UIKit)
 import UIKit
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, userDidAcceptCloudKitShareWith cloudKitShareMetadata: CKShare.Metadata) {
+        // Sin capability no se acepta el share: no se crea CKContainer.
+        guard PersistenceController.usarICloud else { return }
+        PersistenceController.shared.recibirInvitacion(cloudKitShareMetadata)
+    }
+
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -56,12 +56,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 final class SceneDelegate: NSObject, UIWindowSceneDelegate {
     func windowScene(_ windowScene: UIWindowScene, userDidAcceptCloudKitShareWith cloudKitShareMetadata: CKShare.Metadata) {
-        Invitaciones.aceptar(cloudKitShareMetadata)
+        guard PersistenceController.usarICloud else { return }
+        PersistenceController.shared.recibirInvitacion(cloudKitShareMetadata)
     }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        if let metadata = connectionOptions.cloudKitShareMetadata {
-            Invitaciones.aceptar(metadata)
+        if let metadata = connectionOptions.cloudKitShareMetadata, PersistenceController.usarICloud {
+            PersistenceController.shared.recibirInvitacion(metadata)
         }
     }
 }
@@ -70,7 +71,8 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
-        Invitaciones.aceptar(metadata)
+        guard PersistenceController.usarICloud else { return }
+        PersistenceController.shared.recibirInvitacion(metadata)
     }
 }
 #endif

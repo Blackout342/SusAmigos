@@ -15,7 +15,8 @@ struct AbonoFormView: View {
     var montoInicial: Decimal = 0
     var formaInicial: FormaPago = .efectivo
 
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var contacto: Contacto?
@@ -39,6 +40,7 @@ struct AbonoFormView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollView {
             VStack(spacing: 14) {
                 selectorContacto
 
@@ -93,9 +95,9 @@ struct AbonoFormView: View {
                               systemImage: "info.circle").font(.caption).foregroundStyle(.orange)
                     }
                 }
-                Spacer(minLength: 0)
+                }
+                .padding(14)
             }
-            .padding(14)
             .navigationTitle(abono == nil ? (esCobro ? "Registrar cobro" : "Registrar pago") : "Editar abono")
             .tecladoConListo()
             .toolbar {
@@ -108,6 +110,7 @@ struct AbonoFormView: View {
             .sheet(isPresented: $elegir) { SelectorContacto(tipo: tipo, seleccion: $contacto) }
             .onAppear(perform: cargar)
         }
+        .formularioCentrado()
         .tamanoMac(460, 470)
     }
 
@@ -164,8 +167,7 @@ struct AbonoFormView: View {
             Registro.anotar(ctx, accion: "editó", entidad: "Abono", referencia: a.id,
                             detalle: "Abono de \(c.nombre ?? ""): \(antes) → \(monto.dinero) \(forma.rawValue)")
         } else {
-            let a = Abono(context: ctx)
-            PersistenceController.shared.asignar(a)
+            let a = repo.nuevoAbono()
             a.id = UUID()
             a.contacto = c
             a.monto = NSDecimalNumber(decimal: monto)
@@ -179,7 +181,7 @@ struct AbonoFormView: View {
             Registro.anotar(ctx, accion: "creó", entidad: "Abono", referencia: a.id,
                             detalle: "\(esCobro ? "Cobro a" : "Pago a") \(c.nombre ?? ""): \(monto.dinero) \(forma.titulo)")
         }
-        try? ctx.save()
+        try? repo.guardar()
         dismiss()
     }
 }

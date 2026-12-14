@@ -6,7 +6,7 @@
 
 import SwiftUI
 
-enum Seccion: String, CaseIterable, Identifiable {
+nonisolated enum Seccion: String, CaseIterable, Identifiable {
     case inicio, preguntar, ventas, compras, caja, gastos, clientes, proveedores, deudas, inventario, reportes, bitacora, ajustes
     var id: String { rawValue }
 
@@ -46,6 +46,7 @@ enum Seccion: String, CaseIterable, Identifiable {
         }
     }
 
+    @MainActor
     @ViewBuilder
     var vista: some View {
         switch self {

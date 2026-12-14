@@ -7,7 +7,8 @@ import SwiftUI
 import CoreData
 
 struct GastosView: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @FetchRequest(sortDescriptors: [SortDescriptor(\Gasto.fecha, order: .reverse)],
                   predicate: Rango.meses(.now, anteriores: 1), animation: .default)
     private var gastos: FetchedResults<Gasto>
@@ -86,6 +87,7 @@ struct GastosView: View {
                 ToolbarItem(placement: .selectorFecha) { SelectorMes(mes: $mes) }
                 ToolbarItem(placement: .primaryAction) {
                     Button { nuevo = true } label: { Label("Nuevo gasto", systemImage: "plus") }
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $nuevo) { GastoFormView(gasto: nil) }
@@ -150,7 +152,8 @@ struct GastoFormView: View {
     let gasto: Gasto?
     /// Valores ya llenados (por ejemplo, desde el asistente).
     var inicial: BorradorGasto? = nil
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var categoria: CategoriaGasto = .diesel
@@ -252,8 +255,7 @@ struct GastoFormView: View {
             Registro.anotar(ctx, accion: "editó", entidad: "Gasto", referencia: g.id,
                             detalle: "\(antes) → \(categoria.rawValue) \(monto.dinero)")
         } else {
-            g = Gasto(context: ctx)
-            PersistenceController.shared.asignar(g)
+            g = repo.nuevoGasto()
             g.id = UUID()
             g.estado = Estado.activa
             g.creadoPor = UsuarioActual.nombre
@@ -266,7 +268,7 @@ struct GastoFormView: View {
         g.monto = NSDecimalNumber(decimal: monto)
         g.formaPago = forma.rawValue
         g.fecha = fecha
-        try? ctx.save()
+        try? repo.guardar()
         dismiss()
     }
 }

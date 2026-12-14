@@ -9,6 +9,11 @@ import Foundation
 import CoreData
 import UserNotifications
 import Observation
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 struct ResumenCierre {
     var dia: Date
@@ -173,9 +178,7 @@ enum CierreDia {
         let ids = [idHoy] + (1...7).map { idDias + "\($0)" }
         centro.removePendingNotificationRequests(withIdentifiers: ids)
         guard activo else { return }
-        if await centro.notificationSettings().authorizationStatus == .notDetermined {
-            _ = await pedirPermiso()   // la primera vez se pide permiso para avisar
-        }
+        // No se pide permiso aquí: solo cuando el usuario activa el aviso en Ajustes.
         let ajustes = await centro.notificationSettings()
         guard ajustes.authorizationStatus == .authorized || ajustes.authorizationStatus == .provisional else { return }
 
@@ -187,7 +190,7 @@ enum CierreDia {
                   let fecha = cal.date(byAdding: .minute, value: minutos, to: dia),
                   fecha > .now else { continue }
             let c = UNMutableNotificationContent()
-            c.title = "Cierre del día · \(PersistenceController.shared.empresaActual().nombre ?? PersistenceController.nombreNegocio)"
+            c.title = "Cierre del día · \(PersistenceController.shared.nombreVisible)"
             c.body = i == 0 ? textoNotificacion(resumen) : "Toca para ver el resumen del día."
             c.sound = .default
             c.userInfo = ["cierre": true]
@@ -198,7 +201,8 @@ enum CierreDia {
         }
     }
 
-    /// Para probar: manda el cierre en 5 segundos.
+    #if DEBUG
+    /// Solo en depuración: manda el cierre en 5 segundos.
     static func probar() async {
         guard await pedirPermiso() else { return }
         let c = UNMutableNotificationContent()
@@ -209,6 +213,19 @@ enum CierreDia {
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "cierre-prueba", content: c,
                                   trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+    }
+    #endif
+
+    /// Abre la pantalla del sistema donde se activan las notificaciones de la app.
+    static func abrirConfiguracion() {
+        #if os(iOS)
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+        #elseif os(macOS)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+        #endif
     }
 }
 

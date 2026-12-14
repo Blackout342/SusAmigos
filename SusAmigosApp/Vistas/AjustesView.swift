@@ -61,6 +61,7 @@ struct AjustesView: View {
     @State private var cambiarPIN: Usuario?
     @AppStorage(Pref.tema) private var tema = Tema.sistema.rawValue
     @AppStorage("ultimoRespaldo") private var ultimoRespaldo: Double = 0
+    @State private var mensajeEsquema: String?
 
     private var yo: Usuario? { usuarios.first { $0.id?.uuidString == usuarioID } }
 
@@ -101,9 +102,35 @@ struct AjustesView: View {
                     Enlace(titulo: "Cierre del día", icono: "moon.stars.fill", color: .indigo) { CierreAjustes() }
                 }
 
+                Section("iCloud") {
+                    if !PersistenceController.usarICloud {
+                        Text("iCloud desactivado en esta versión de desarrollo")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        LabeledContent("Estado", value: PersistenceController.shared.textoEstadoCuenta)
+                        LabeledContent("Cuenta", value: PersistenceController.shared.nombreCuenta ?? "Sin nombre")
+                        if PersistenceController.shared.modoLocal {
+                            Text("Los cambios se guardan en este dispositivo.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    #if DEBUG
+                    Button("Subir esquema a CloudKit") {
+                        mensajeEsquema = PersistenceController.shared.subirEsquemaCloudKit()
+                    }
+                    .disabled(!PersistenceController.usarICloud)
+                    #endif
+                }
+
+                Section("Usuarios") {
+                    Enlace(titulo: "Invitaciones", icono: "person.badge.plus", color: .cyan,
+                           detalle: PersistenceController.shared.esInvitado ? "Invitado" : "Dueño") { UsuariosNubeView() }
+                }
+
                 Section("Negocio") {
                     Enlace(titulo: "Datos del negocio", icono: "building.2.fill", color: .orange,
-                           detalle: PersistenceController.shared.empresaActual().nombre) { NegocioAjustes() }
+                           detalle: PersistenceController.shared.empresaActual()?.nombre) { NegocioAjustes() }
                     Enlace(titulo: "Personas", icono: "person.3.fill", color: .teal,
                            detalle: "\(usuarios.count)") { PersonasAjustes() }
                     Enlace(titulo: "iCloud y compartir", icono: "icloud.fill", color: .cyan,
@@ -129,6 +156,11 @@ struct AjustesView: View {
             .tituloCompacto()
             .sheet(item: $editarUsuario) { PerfilFormView(usuario: $0) }
             .sheet(item: $cambiarPIN) { CambiarPINView(usuario: $0) }
+            .alert("Esquema de CloudKit", isPresented: Binding(get: { mensajeEsquema != nil }, set: { if !$0 { mensajeEsquema = nil } })) {
+                Button("Aceptar") { mensajeEsquema = nil }
+            } message: {
+                Text(mensajeEsquema ?? "")
+            }
         }
     }
 }
@@ -174,6 +206,7 @@ struct BotonAjuste: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .efectoPuntero()
         .foregroundStyle(Color.accentColor)
     }
 }
@@ -226,7 +259,8 @@ struct CapturaAjustes: View {
     @AppStorage(Pref.abrirCliente) private var abrirCliente = true
     @AppStorage(Pref.sugerirPrecio) private var sugerirPrecio = true
     @State private var serie = Folios.serie
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
 
     var body: some View {
         Form {
@@ -246,7 +280,7 @@ struct CapturaAjustes: View {
                 Toggle("Abrir el buscador de cliente al empezar una venta", isOn: $abrirCliente)
                 Toggle("Sugerir el último precio que se le dio al cliente", isOn: $sugerirPrecio)
             } footer: {
-                Text("Con el buscador abierto solo escribes el nombre y presionas Enter. El precio sugerido se puede cambiar en cada renglón.")
+                Text("Con el buscador abierto solo escribes el nombre y presionas Retorno. El precio sugerido se puede cambiar en cada renglón.")
             }
             Section("Atajos de teclado (Mac)") {
                 LabeledContent("Nueva venta", value: "⌘N")
@@ -337,7 +371,8 @@ struct SeguridadAjustes: View {
 // MARK: - Negocio
 
 struct NegocioAjustes: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @AppStorage("negocioTelefono") private var telefono = ""
     @AppStorage("negocioDireccion") private var direccion = ""
     @State private var nombre = ""
@@ -355,18 +390,18 @@ struct NegocioAjustes: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Datos del negocio")
-        .onAppear { nombre = PersistenceController.shared.empresaActual().nombre ?? "" }
+        .onAppear { nombre = PersistenceController.shared.empresaActual()?.nombre ?? "" }
         .onDisappear(perform: guardarNombre)
     }
 
     private func guardarNombre() {
-        let e = PersistenceController.shared.empresaActual()
+        guard let e = PersistenceController.shared.empresaActual() else { return }
         let limpio = nombre.trimmingCharacters(in: .whitespaces)
         guard !limpio.isEmpty, limpio != e.nombre else { return }
         Registro.anotar(ctx, accion: "editó", entidad: "Negocio", referencia: e.id,
                         detalle: "Nombre: \(e.nombre ?? "") → \(limpio)")
         e.nombre = limpio
-        try? ctx.save()
+        try? repo.guardar()
     }
 }
 
@@ -420,28 +455,35 @@ struct ICloudAjustes: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Sincronización", value: PersistenceController.usarICloud ? "iCloud activo" : "Solo este dispositivo")
-                LabeledContent("Cuenta de iCloud", value: estado)
-                if PersistenceController.usarICloud {
-                    if PersistenceController.shared.esInvitado {
-                        Label("Estás usando un negocio que te compartieron.", systemImage: "person.2.fill")
-                    } else {
-                        ShareLink(item: NegocioCompartible(),
-                                  preview: SharePreview(PersistenceController.shared.empresaActual().nombre ?? "Negocio")) {
-                            Label("Invitar a otra persona", systemImage: "person.badge.plus")
+                if !PersistenceController.usarICloud {
+                    Text("iCloud desactivado en esta versión de desarrollo")
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Sincronización", value: PersistenceController.shared.modoLocal ? "Solo este dispositivo" : "iCloud activo")
+                    LabeledContent("Cuenta de iCloud", value: estado)
+                    if !PersistenceController.shared.modoLocal {
+                        if PersistenceController.shared.esInvitado {
+                            Label("Estás usando un negocio que te compartieron.", systemImage: "person.2.fill")
+                        } else {
+                            ShareLink(item: NegocioCompartible(),
+                                      preview: SharePreview(PersistenceController.shared.nombreVisible)) {
+                                Label("Invitar a otra persona", systemImage: "person.badge.plus")
+                            }
                         }
                     }
                 }
             } footer: {
-                Text(PersistenceController.usarICloud
-                     ? "Invita a las personas que van a capturar. Cada quien entra con su propio Apple ID y todos ven lo mismo."
-                     : "Para que varias personas usen la app al mismo tiempo hay que activar iCloud (requiere la cuenta de Apple Developer). Mientras, usa Respaldo.")
+                Text(!PersistenceController.usarICloud
+                     ? "iCloud desactivado en esta versión de desarrollo"
+                     : PersistenceController.shared.modoLocal
+                     ? "iCloud no está disponible en este momento. Los cambios se quedan en este dispositivo."
+                     : "Invita a las personas que van a capturar. Cada quien entra con su propio Apple ID y todos ven lo mismo.")
             }
             Section {
                 EstadoConexion()
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 LabeledContent("Internet", value: sync.enLinea ? "Conectado" : "Sin conexión")
-                if PersistenceController.usarICloud {
+                if !PersistenceController.shared.modoLocal {
                     LabeledContent("Por subir", value: "\(sync.pendientes)")
                     LabeledContent("Última subida",
                                    value: sync.ultimaSubida?.formatted(date: .abbreviated, time: .shortened) ?? "Nunca")
@@ -460,15 +502,13 @@ struct ICloudAjustes: View {
         .formStyle(.grouped)
         .navigationTitle("iCloud y compartir")
         .task {
-            guard PersistenceController.usarICloud else { estado = "No se usa"; return }
-            let status = try? await PersistenceController.shared.ckContainer.accountStatus()
-            switch status {
-            case .available: estado = "Conectada"
-            case .noAccount: estado = "Sin cuenta: inicia sesión en iCloud"
-            case .restricted: estado = "Restringida"
-            case .temporarilyUnavailable: estado = "No disponible por ahora"
-            default: estado = "Desconocido"
+            guard PersistenceController.usarICloud else {
+                estado = "iCloud desactivado en esta versión de desarrollo"
+                return
             }
+            guard !PersistenceController.shared.modoLocal else { estado = PersistenceController.shared.textoEstadoCuenta; return }
+            estado = PersistenceController.shared.nombreCuenta.map { "\($0) · \(PersistenceController.shared.textoEstadoCuenta)" }
+                ?? PersistenceController.shared.textoEstadoCuenta
         }
     }
 }
@@ -476,12 +516,15 @@ struct ICloudAjustes: View {
 // MARK: - Respaldo
 
 struct RespaldoAjustes: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @AppStorage("ultimoRespaldo") private var ultimoRespaldo: Double = 0
     @State private var exportando = false
     @State private var importando = false
     @State private var documento: ArchivoRespaldo?
     @State private var mensaje: String?
+    @State private var urlJSON: URL?
+    @State private var urlCSV: URL?
 
     var body: some View {
         Form {
@@ -498,6 +541,13 @@ struct RespaldoAjustes: View {
                 } label: { Label("Guardar respaldo en un archivo…", systemImage: "square.and.arrow.down") }
                 Button { importando = true } label: {
                     Label("Restaurar desde un respaldo…", systemImage: "arrow.counterclockwise")
+                }
+                Button("Preparar JSON y CSV para compartir", action: prepararCompartir)
+                if let urlJSON {
+                    ShareLink(item: urlJSON) { Label("Compartir JSON", systemImage: "square.and.arrow.up") }
+                }
+                if let urlCSV {
+                    ShareLink(item: urlCSV) { Label("Compartir CSV de ventas, compras y gastos", systemImage: "tablecells") }
                 }
                 #if os(macOS)
                 if let carpeta = Respaldo.carpeta {
@@ -522,9 +572,26 @@ struct RespaldoAjustes: View {
         }
         .fileImporter(isPresented: $importando, allowedContentTypes: [.json]) { restaurar($0) }
         .alert("Respaldo", isPresented: Binding(get: { mensaje != nil }, set: { if !$0 { mensaje = nil } })) {
-            Button("OK") { mensaje = nil }
+            Button("Aceptar") { mensaje = nil }
         } message: {
             Text(mensaje ?? "")
+        }
+    }
+
+    /// Escribe el JSON y el CSV en temporales para que ShareLink los entregue.
+    private func prepararCompartir() {
+        let tmp = FileManager.default.temporaryDirectory
+        do {
+            let json = try Respaldo.exportar(ctx: ctx)
+            let destino = tmp.appendingPathComponent(Respaldo.nombreArchivo())
+            try json.write(to: destino, options: .atomic)
+            urlJSON = destino
+            let csv = try Respaldo.exportarCSV(ctx: ctx)
+            let destinoCSV = tmp.appendingPathComponent("Movimientos.csv")
+            try csv.write(to: destinoCSV, options: .atomic)
+            urlCSV = destinoCSV
+        } catch {
+            mensaje = "No se pudo preparar el archivo: \(error.localizedDescription)"
         }
     }
 
@@ -540,7 +607,7 @@ struct RespaldoAjustes: View {
                 let r = try Respaldo.restaurar(data, ctx: ctx)
                 Registro.anotar(ctx, accion: "creó", entidad: "Respaldo", referencia: nil,
                                 detalle: "Restauró \(r.nuevos) registros desde \(url.lastPathComponent)")
-                try? ctx.save()
+                try? repo.guardar()
                 mensaje = "Listo: se agregaron \(r.nuevos) registros. \(r.existentes) ya existían."
             } catch {
                 mensaje = "No se pudo restaurar: \(error.localizedDescription)"
@@ -551,7 +618,8 @@ struct RespaldoAjustes: View {
 
 #if DEBUG
 struct PruebasAjustes: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     var body: some View {
         Form {
             Section {

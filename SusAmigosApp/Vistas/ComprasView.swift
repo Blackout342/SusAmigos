@@ -10,6 +10,8 @@ struct ComprasView: View {
     @FetchRequest(sortDescriptors: [SortDescriptor(\Compra.fecha, order: .reverse)],
                   predicate: Rango.dia(.now), animation: .default)
     private var compras: FetchedResults<Compra>
+    @Environment(\.horizontalSizeClass) private var clase
+    @Bindable private var nav = Navegacion.shared
     @State private var nueva = false
     @State private var dia = Date()
 
@@ -65,10 +67,19 @@ struct ComprasView: View {
                 ToolbarItem(placement: .selectorFecha) { SelectorDia(dia: $dia) }
                 ToolbarItem(placement: .primaryAction) {
                     Button { nueva = true } label: { Label("Nueva compra", systemImage: "plus") }
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $nueva) { CompraFormView(compra: nil) }
             .onChange(of: dia) { _, d in compras.nsPredicate = Rango.dia(d) }
+            .onChange(of: nav.abrirNuevaCompra) { _, abrir in
+                guard abrir else { return }
+                nueva = true
+                nav.abrirNuevaCompra = false
+            }
+            .onAppear {
+                if nav.abrirNuevaCompra { nueva = true; nav.abrirNuevaCompra = false }
+            }
         }
     }
 }
@@ -83,7 +94,8 @@ struct CompraFila: View {
 
 struct CompraDetalleView: View {
     @ObservedObject var compra: Compra
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @State private var editar = false
     @State private var confirmar = false
 
@@ -125,7 +137,7 @@ struct CompraDetalleView: View {
                 Registro.anotar(ctx, accion: "canceló", entidad: "Compra", referencia: compra.id, folio: compra.folio,
                                 detalle: "Compra de \(compra.total.valor.dinero) a \(compra.proveedor?.nombre ?? "")")
                 Acciones.cancelarPagos(de: compra.proveedor, texto: "Pago en compra folio \(compra.folioTexto)", ctx: ctx)
-                try? ctx.save()
+                try? repo.guardar()
             }
         }
     }

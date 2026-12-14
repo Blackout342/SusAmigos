@@ -137,6 +137,24 @@ extension View {
         self
         #endif
     }
+
+    /// Resalta el botón bajo el puntero del iPad. En Mac el efecto del sistema no existe.
+    @ViewBuilder
+    func efectoPuntero() -> some View {
+        #if os(iOS)
+        self.hoverEffect(.highlight)
+        #else
+        self
+        #endif
+    }
+
+    /// Hoja de captura: ancho de formulario del sistema y tope de ~600 pt, centrada.
+    func formularioCentrado() -> some View {
+        self
+            .frame(maxWidth: 600)
+            .frame(maxWidth: .infinity)
+            .presentationSizing(.form)
+    }
 }
 
 extension View {
@@ -168,10 +186,9 @@ extension View {
     @ViewBuilder
     func tecladoConListo() -> some View {
         #if os(iOS)
-        // Sin barra "Listo" sobre el teclado: se oculta deslizando la pantalla hacia abajo.
         self.scrollDismissesKeyboard(.interactively)
         #else
-        self
+        self.scrollDismissesKeyboard(.interactively)
         #endif
     }
 }
@@ -298,10 +315,22 @@ extension View {
 }
 
 extension View {
-    /// En iPhone los botones de la barra muestran solo el ícono para que quepan.
-    @ViewBuilder
+    /// En iPhone o en un Split View angosto, el botón muestra solo el ícono para que no se corte.
     func soloIconoEnTelefono() -> some View {
-        if Plataforma.esTelefono { self.labelStyle(.iconOnly) } else { self }
+        modifier(IconoSiAngosto())
+    }
+}
+
+/// El texto del botón no cabe en el iPhone ni en un tercio del iPad.
+private struct IconoSiAngosto: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var clase
+
+    func body(content: Content) -> some View {
+        if Plataforma.esTelefono || clase == .compact {
+            content.labelStyle(.iconOnly)
+        } else {
+            content
+        }
     }
 }
 

@@ -41,7 +41,8 @@ enum ColorPerfil {
 struct PerfilFormView: View {
     let usuario: Usuario?
     var alGuardar: (Usuario) -> Void = { _ in }
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var nombre = ""
@@ -108,7 +109,7 @@ struct PerfilFormView: View {
                             PIN.asignar(PIN.porDefecto, a: u)
                             Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: u.id,
                                             detalle: "Restableció el PIN de \(u.nombre ?? "")")
-                            try? ctx.save()
+                            try? repo.guardar()
                         }
                     }
                 }
@@ -118,7 +119,7 @@ struct PerfilFormView: View {
                             u.activo = false
                             Registro.anotar(ctx, accion: "canceló", entidad: "Usuario", referencia: u.id,
                                             detalle: "Desactivó el perfil de \(u.nombre ?? "")")
-                            try? ctx.save()
+                            try? repo.guardar()
                             dismiss()
                         }
                     } footer: {
@@ -174,7 +175,7 @@ struct PerfilFormView: View {
         u.telefono = telefono
         u.color = color
         u.foto = foto
-        try? ctx.save()
+        try? repo.guardar()
         if Perfiles.idActual == u.id { Perfiles.usar(u) }
         alGuardar(u)
         dismiss()
@@ -185,7 +186,13 @@ struct PerfilFormView: View {
 struct NegocioCompartible: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         CKShareTransferRepresentation { _ in
-            let contenedor = PersistenceController.shared.ckContainer
+            // El ShareLink de Ajustes no se muestra si iCloud está apagado; esto evita el contenedor si igual se pide.
+            guard PersistenceController.usarICloud else {
+                throw NSError(domain: "Negocio", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "iCloud desactivado"
+                ])
+            }
+            let contenedor = CKContainer(identifier: PersistenceController.containerID)
             return .prepareShare(container: contenedor, allowedSharingOptions: .standard) {
                 try await PersistenceController.shared.compartirEmpresa()
             }

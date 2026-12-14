@@ -7,7 +7,6 @@
 import Foundation
 import CoreData
 
-#if DEBUG
 enum DatosEjemplo {
     static let marca = "[ejemplo]"
 
@@ -132,4 +131,3 @@ enum DatosEjemplo {
         try? ctx.save()
     }
 }
-#endif

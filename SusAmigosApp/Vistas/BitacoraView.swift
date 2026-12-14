@@ -11,6 +11,8 @@ struct BitacoraView: View {
     private var registros: FetchedResults<Bitacora>
     @FetchRequest(sortDescriptors: []) private var usuariosPerfil: FetchedResults<Usuario>
     @State private var busqueda = ""
+    @State private var buscarAbierto = false
+    @State private var nav = Navegacion.shared
     @State private var usuario = "Todos"
     @State private var accion = "Todas"
     @State private var limite = 200
@@ -49,10 +51,22 @@ struct BitacoraView: View {
                     Button("Cargar más") { limite += 200 }
                 }
             }
-            .searchable(text: $busqueda, prompt: "Buscar en el historial o folio")
+            .searchable(text: $busqueda, isPresented: $buscarAbierto, prompt: "Buscar en el historial o folio")
             .fondoApp()
             .navigationTitle("Bitácora")
             .tituloCompacto()
+            .onChange(of: nav.buscarPendiente) { _, pedir in
+                // ⌘F abre el buscador si la sección visible es la bitácora.
+                guard pedir, nav.seccion == .bitacora else { return }
+                buscarAbierto = true
+                nav.buscarPendiente = false
+            }
+            .onAppear {
+                if nav.buscarPendiente && nav.seccion == .bitacora {
+                    buscarAbierto = true
+                    nav.buscarPendiente = false
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {

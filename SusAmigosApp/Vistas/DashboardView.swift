@@ -28,7 +28,8 @@ struct DashboardView: View {
     @FetchRequest(sortDescriptors: [], predicate: NSCompoundPredicate(andPredicateWithSubpredicates: [
         NSPredicate(format: "estado != 'cancelada'"), Rango.meses(.now)]))
     private var gastos: FetchedResults<Gasto>
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
 
     @FetchRequest(sortDescriptors: [], predicate: NSPredicate(format: "activo == YES"))
     private var usuarios: FetchedResults<Usuario>
@@ -108,10 +109,12 @@ struct DashboardView: View {
 
     // MARK: - Vista
 
-    /// 4 columnas si hay espacio (Mac/iPad), 2 si la ventana es angosta o es iPhone.
+    /// 2 o 3 columnas en iPad/Mac; 2 en el teléfono.
+    @Environment(\.horizontalSizeClass) private var clase
     @State private var ancho: CGFloat = 1000
     private var columnas: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 10), count: ancho >= 820 ? 4 : 2)
+        let n = clase == .regular ? (ancho >= 1000 ? 3 : 2) : 2
+        return Array(repeating: GridItem(.flexible(), spacing: 10), count: n)
     }
 
     var body: some View {
@@ -341,10 +344,6 @@ extension Producto {
         case .otro: .purple
         }
     }
-}
-
-extension Decimal {
-    var kg: String { "\(formatted(.number.precision(.fractionLength(0...1)))) kg" }
 }
 
 // MARK: - Componentes

@@ -8,7 +8,8 @@ import SwiftUI
 import CoreData
 
 struct CajaView: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @FetchRequest(sortDescriptors: [SortDescriptor(\Abono.fecha, order: .reverse)],
                   predicate: Rango.dia(.now), animation: .default)
     private var abonos: FetchedResults<Abono>
@@ -178,6 +179,7 @@ struct CajaView: View {
                     } label: {
                         Label("Registrar", systemImage: "plus")
                     }
+                    .efectoPuntero()
                 }
             }
             .onChange(of: dia) { _, d in

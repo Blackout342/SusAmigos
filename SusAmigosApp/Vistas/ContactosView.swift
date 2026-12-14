@@ -10,7 +10,10 @@ import PhotosUI
 struct ContactosView: View {
     let tipo: TipoContacto
     @FetchRequest private var contactos: FetchedResults<Contacto>
+    @Environment(\.horizontalSizeClass) private var clase
+    @Bindable private var nav = Navegacion.shared
     @State private var busqueda = ""
+    @State private var buscarAbierto = false
     @State private var mostrarNuevo = false
     @State private var soloConDeuda = false
 
@@ -31,28 +34,10 @@ struct ContactosView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                HStack(spacing: 12) {
-                    Resumen(titulo: tipo == .cliente ? "Nos deben" : "Debemos",
-                            valor: totalSaldos.dinero, color: totalSaldos > 0 ? .red : .primary)
-                    Resumen(titulo: tipo.plural, valor: "\(contactos.count)", color: .primary)
-                }
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-
-                if contactos.isEmpty {
-                    FilaVacia(titulo: "Sin \(tipo.plural.lowercased())", icono: "person.2", detalle: "Agrega uno con el botón +")
-                } else if filtrados.isEmpty {
-                    FilaVacia(titulo: "Nada con \"\(busqueda)\"", icono: "magnifyingglass")
-                }
-                ForEach(filtrados) { c in
-                    NavigationLink(value: c) { ContactoFila(contacto: c, como: tipo) }
-                        .filaTarjeta()
-                }
+            Group {
+                if clase == .regular { ancho } else { compacto }
             }
-            .listStyle(.plain)
-            .searchable(text: $busqueda, prompt: "Nombre, negocio, teléfono o ciudad")
+            .searchable(text: $busqueda, isPresented: $buscarAbierto, prompt: "Nombre, negocio, teléfono o ciudad")
             .fondoApp()
             .navigationTitle(tipo.plural)
             .tituloCompacto()
@@ -68,9 +53,68 @@ struct ContactosView: View {
                     Label("Filtrar", systemImage: soloConDeuda ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
                 Button { mostrarNuevo = true } label: { Label("Nuevo", systemImage: "plus") }
+                    .efectoPuntero()
             }
             .sheet(isPresented: $mostrarNuevo) { ContactoFormView(tipo: tipo, contacto: nil) }
+            .onChange(of: nav.buscarPendiente) { _, pedir in
+                guard pedir, nav.seccion == (tipo == .cliente ? .clientes : .proveedores) else { return }
+                buscarAbierto = true
+                nav.buscarPendiente = false
+            }
+            .onAppear {
+                let seccion: Seccion = tipo == .cliente ? .clientes : .proveedores
+                if nav.buscarPendiente && nav.seccion == seccion {
+                    buscarAbierto = true
+                    nav.buscarPendiente = false
+                }
+            }
         }
+    }
+
+    private var ancho: some View {
+        VStack(spacing: 0) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                Resumen(titulo: tipo == .cliente ? "Nos deben" : "Debemos",
+                        valor: totalSaldos.dinero, color: totalSaldos > 0 ? .red : .primary)
+                Resumen(titulo: tipo.plural, valor: "\(contactos.count)", color: .primary)
+            }
+            .padding(12)
+            Table(filtrados) {
+                TableColumn("Fecha") { c in
+                    NavigationLink(value: c) {
+                        Text(c.creadoEn?.formatted(date: .abbreviated, time: .omitted) ?? "—")
+                    }
+                }
+                TableColumn(tipo == .cliente ? "Cliente" : "Proveedor") { Text($0.nombre ?? "—") }
+                TableColumn("Kilos") { _ in Text("—") }
+                TableColumn("Total") { _ in Text("—") }
+                TableColumn("Saldo") { Text($0.saldoEn(tipo).dinero) }
+            }
+        }
+    }
+
+    private var compacto: some View {
+        List {
+            HStack(spacing: 12) {
+                Resumen(titulo: tipo == .cliente ? "Nos deben" : "Debemos",
+                        valor: totalSaldos.dinero, color: totalSaldos > 0 ? .red : .primary)
+                Resumen(titulo: tipo.plural, valor: "\(contactos.count)", color: .primary)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            if contactos.isEmpty {
+                FilaVacia(titulo: "Sin \(tipo.plural.lowercased())", icono: "person.2", detalle: "Agrega uno con el botón +")
+            } else if filtrados.isEmpty {
+                FilaVacia(titulo: "Nada con \"\(busqueda)\"", icono: "magnifyingglass")
+            }
+            ForEach(filtrados) { c in
+                NavigationLink(value: c) { ContactoFila(contacto: c, como: tipo) }
+                    .filaTarjeta()
+            }
+        }
+        .listStyle(.plain)
     }
 }
 
@@ -130,7 +174,8 @@ struct ContactoFila: View {
 
 struct ContactoDetalleView: View {
     @ObservedObject var contacto: Contacto
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @State private var editar = false
     @State private var nuevaNota = false
     @State private var abonar = false
@@ -290,6 +335,7 @@ struct Accion: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .efectoPuntero()
         .foregroundStyle(Color.accentColor)
     }
 }
@@ -332,7 +378,8 @@ struct ContactoFormView: View {
     let contacto: Contacto?
     var nombreInicial = ""
     var telefonoInicial = ""
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var nombre = ""
@@ -435,8 +482,7 @@ struct ContactoFormView: View {
             Registro.anotar(ctx, accion: "editó", entidad: "Contacto", referencia: c.id,
                             detalle: "\(tipo.titulo) \(c.nombre ?? "") → datos actualizados")
         } else {
-            c = Contacto(context: ctx)
-            PersistenceController.shared.asignar(c)
+            c = repo.nuevoContacto()
             c.id = UUID(); c.tipo = tipo.rawValue; c.activo = true
             c.creadoPor = UsuarioActual.nombre; c.creadoEn = .now
             Registro.anotar(ctx, accion: "creó", entidad: "Contacto", referencia: c.id,
@@ -447,7 +493,7 @@ struct ContactoFormView: View {
         c.limiteCredito = NSDecimalNumber(decimal: limite); c.notas = notas; c.foto = foto
         if ambos { c.tipo = Contacto.ambos }
         else if c.esAmbos { c.tipo = tipo.rawValue }
-        try? ctx.save()
+        try? repo.guardar()
         dismiss()
     }
 
@@ -456,7 +502,7 @@ struct ContactoFormView: View {
         c.activo = false
         Registro.anotar(ctx, accion: "canceló", entidad: "Contacto", referencia: c.id,
                         detalle: "Desactivó \(tipo.titulo.lowercased()) \(c.nombre ?? "")")
-        try? ctx.save()
+        try? repo.guardar()
         dismiss()
     }
 }
@@ -508,6 +554,7 @@ struct SelectorContacto: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button { nuevo = true } label: { Label("Nuevo", systemImage: "plus") }
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $nuevo) { ContactoFormView(tipo: tipo, contacto: nil) }

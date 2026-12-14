@@ -123,7 +123,10 @@ enum Consultas {
     private static func todos(_ tipo: TipoContacto?) -> [Contacto] {
         let r = Contacto.fetchRequest()
         r.predicate = NSPredicate(format: "activo == YES")
-        return ((try? ctx.fetch(r)) ?? []).filter { tipo == nil || $0.es(tipo!) }
+        return ((try? ctx.fetch(r)) ?? []).filter { c in
+            guard let tipo else { return true }
+            return c.es(tipo)
+        }
     }
 
     private static func mejores(_ p: [(Contacto, Double)]) -> [Contacto] {
@@ -134,7 +137,7 @@ enum Consultas {
     static func saldo(nombre: String) -> String {
         let encontrados = buscarPorNombre(nombre)
         if encontrados.isEmpty { return "No encontré a nadie llamado “\(nombre)” en clientes ni proveedores." }
-        return encontrados.prefix(5).map(saldoDe).joined(separator: "\n")
+        return encontrados.prefix(5).map { saldoDe($0) }.joined(separator: "\n")
     }
 
     static func saldoDe(_ c: Contacto) -> String {
@@ -447,7 +450,7 @@ enum Consultas {
         }
         if tiene(["debe", "deuda", "saldo", "debemos", "adeud"]) {
             let contactos = buscarContactos(pregunta)
-            if !contactos.isEmpty { return contactos.prefix(5).map(saldoDe).joined(separator: "\n") }
+            if !contactos.isEmpty { return contactos.prefix(5).map { saldoDe($0) }.joined(separator: "\n") }
             return deudores(proveedores: tiene(["debemos", "proveedor"]))
         }
         if tiene(["mas que ayer", "comparado", "comparar", "contra ayer", "semana pasada", "mes pasado", "como vamos"]) {
@@ -472,7 +475,7 @@ enum Consultas {
             return resumenDia(fecha(pregunta))
         }
         let contactos = buscarContactos(pregunta)
-        if !contactos.isEmpty { return contactos.prefix(5).map(saldoDe).joined(separator: "\n") }
+        if !contactos.isEmpty { return contactos.prefix(5).map { saldoDe($0) }.joined(separator: "\n") }
         return """
         No entendí la pregunta. Puedes preguntar cosas como:
         • ¿Cuánto me debe Pablo?

@@ -90,6 +90,13 @@ struct PreguntarView: View {
                     }
                 }
                 barraPregunta
+                Text("El asistente funciona dentro de este dispositivo. Revisa las cifras importantes; puede equivocarse.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
             }
             .fondoApp()
             .sheet(item: $vistaPrevia) { d in
@@ -115,6 +122,7 @@ struct PreguntarView: View {
                 if !chat.mensajes.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Nueva plática", systemImage: "square.and.pencil") { chat.nuevaConversacion() }
+                            .efectoPuntero()
                     }
                 }
             }
@@ -136,9 +144,20 @@ struct PreguntarView: View {
                 }
                 .padding(.top, 4)
             }
-            Label(chat.conIA ? "Apple Intelligence · en el equipo, sin internet" : "Modo básico · " + chat.motivoSinIA,
-                  systemImage: chat.conIA ? "sparkles" : "info.circle")
-                .font(.caption).foregroundStyle(.secondary)
+            if chat.conIA {
+                Label("Apple Intelligence · en el equipo, sin internet", systemImage: "sparkles")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                // Sin el modelo no se deja la pantalla en blanco: se explica y se sigue en modo básico.
+                ContentUnavailableView(
+                    "Asistente en modo básico",
+                    systemImage: "sparkles.slash",
+                    description: Text(chat.motivoSinIA.isEmpty
+                                      ? "Apple Intelligence no está disponible en este equipo. Las preguntas usan tus datos guardados."
+                                      : chat.motivoSinIA)
+                )
+                .frame(maxWidth: .infinity)
+            }
             if chat.mensajes.isEmpty {
                 FlujoChips(textos: sugerencias) { s in enviar(s) }
             }
@@ -185,7 +204,7 @@ struct PreguntarView: View {
         case .imprimir(let titulo, let reporte, let formato):
             HStack(spacing: 8) {
                 Button {
-                    let negocio = PersistenceController.shared.empresaActual().nombre ?? PersistenceController.nombreNegocio
+                    let negocio = PersistenceController.shared.nombreVisible
                     Impresora.imprimir(GeneradorPDF.generar(reporte, formato: formato, negocio: negocio),
                                        nombre: reporte.archivo, formato: formato)
                 } label: {

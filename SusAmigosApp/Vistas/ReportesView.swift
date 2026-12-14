@@ -39,7 +39,9 @@ enum TipoReporte: String, CaseIterable, Identifiable {
 }
 
 struct ReportesView: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
+    @Environment(\.horizontalSizeClass) private var clase
     @State private var tipo: TipoReporte = .ventasDia
     @State private var dia = Date()
     @State private var mes = Calendar.current.inicioDeMes(.now)
@@ -69,23 +71,20 @@ struct ReportesView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(TipoReporte.allCases) { t in
-                            let sel = t == tipo
-                            Button { tipo = t } label: {
-                                Label(t.titulo, systemImage: t.icono)
-                                    .font(.callout.weight(sel ? .semibold : .regular))
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .foregroundStyle(sel ? Color.white : Color.primary)
-                                    .background(Capsule().fill(sel ? Color.accentColor : Color.secondary.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                if clase == .regular {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
+                        ForEach(TipoReporte.allCases) { t in botonTipo(t) }
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .padding(12)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(TipoReporte.allCases) { t in botonTipo(t) }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
                 parametros
                     .padding(.horizontal, 12).padding(.bottom, 8)
                 Divider()
@@ -113,6 +112,20 @@ struct ReportesView: View {
             .tituloCompacto()
             .sheet(isPresented: $elegirContacto) { SelectorContacto(tipo: tipoContacto, seleccion: $contacto) }
         }
+    }
+
+    private func botonTipo(_ t: TipoReporte) -> some View {
+        let sel = t == tipo
+        return Button { tipo = t } label: {
+            Label(t.titulo, systemImage: t.icono)
+                .font(.callout.weight(sel ? .semibold : .regular))
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .frame(maxWidth: clase == .regular ? .infinity : nil, alignment: .leading)
+                .foregroundStyle(sel ? Color.white : Color.primary)
+                .background(RoundedRectangle(cornerRadius: clase == .regular ? 12 : 20).fill(sel ? Color.accentColor : Color.secondary.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .efectoPuntero()
     }
 
     private var selectorEstadoCuenta: some View {
@@ -219,7 +232,7 @@ struct VistaPreviaReporte: View {
     }
 
     private func preparar() {
-        let negocio = PersistenceController.shared.empresaActual().nombre ?? PersistenceController.nombreNegocio
+        let negocio = PersistenceController.shared.nombreVisible
         var nuevos: [FormatoPDF: PDFListo] = [:]
         // Primero el que se está viendo, para que aparezca rápido.
         let orden = [formato] + FormatoPDF.allCases.filter { $0 != formato }

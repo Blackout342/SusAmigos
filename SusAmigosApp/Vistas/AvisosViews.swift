@@ -7,7 +7,8 @@ import SwiftUI
 import CoreData
 
 struct PanelAvisos: View {
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @State private var avisos: [Aviso] = []
     @State private var cobrar: Contacto?
     /// Para recalcular cuando cambian los datos.

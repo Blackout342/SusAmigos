@@ -11,7 +11,8 @@ struct CompraFormView: View {
     var proveedorInicial: Contacto? = nil
     /// Renglones ya llenados (por ejemplo, los que preparó el asistente).
     var renglonesIniciales: [RenglonBorrador] = []
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var cliente: Contacto?
@@ -36,8 +37,7 @@ struct CompraFormView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
+            ScrollView {
                     VStack(spacing: 10) {
                         if let aviso {
                             Label(aviso, systemImage: "checkmark.circle.fill")
@@ -69,10 +69,9 @@ struct CompraFormView: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     .padding(12)
-                }
-                barraTotal
             }
-            .navigationTitle(compra == nil ? "Nueva compra" : "Editar folio \(compra!.folioTexto)")
+            .safeAreaInset(edge: .bottom, spacing: 0) { barraTotal }
+            .navigationTitle(compra == nil ? "Nueva compra" : "Editar folio \(compra?.folioTexto ?? "")")
             .tecladoConListo()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } }
@@ -87,6 +86,7 @@ struct CompraFormView: View {
                 }
             }
         }
+        .formularioCentrado()
         .tamanoMac(560, 540)
     }
 
@@ -291,13 +291,12 @@ struct CompraFormView: View {
             v = existente
             let viejos = ((existente.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
             antes = "\(existente.total.valor.dinero) [\(resumenRenglones(viejos))]"
-            for l in (existente.lineas as? Set<Linea>) ?? [] { ctx.delete(l) }
+            for l in (existente.lineas as? Set<Linea>) ?? [] { repo.eliminar(l) }
             v.estado = Estado.editada
             v.modificadoPor = UsuarioActual.nombre
             v.modificadoEn = .now
         } else {
-            v = Compra(context: ctx)
-            PersistenceController.shared.asignar(v)
+            v = repo.nuevaCompra()
             v.id = UUID()
             v.folio = Folios.siguiente("Compra", ctx: ctx)
             v.estado = Estado.activa
@@ -310,8 +309,7 @@ struct CompraFormView: View {
         v.total = NSDecimalNumber(decimal: total)
 
         for (i, r) in renglones.enumerated() {
-            let l = Linea(context: ctx)
-            PersistenceController.shared.asignar(l)
+            let l = repo.nuevaLinea()
             l.id = UUID()
             l.orden = Int16(i)
             l.producto = r.productoGuardado
@@ -327,8 +325,7 @@ struct CompraFormView: View {
             Registro.anotar(ctx, accion: "creó", entidad: "Compra", referencia: v.id, folio: v.folio,
                             detalle: "Compra a \(cliente?.nombre ?? ""): \(despues)")
             if pago > 0, let c = cliente {
-                let a = Abono(context: ctx)
-                PersistenceController.shared.asignar(a)
+                let a = repo.nuevoAbono()
                 a.id = UUID()
                 a.contacto = c
                 a.monto = NSDecimalNumber(decimal: pago)
@@ -346,7 +343,7 @@ struct CompraFormView: View {
             Registro.anotar(ctx, accion: "editó", entidad: "Compra", referencia: v.id, folio: v.folio,
                             detalle: "Antes: \(antes) → Después: \(despues)")
         }
-        try? ctx.save()
+        try? repo.guardar()
         if otraDespues && compra == nil {
             aviso = "Folio \(v.folioTexto) guardado · \(total.dinero)"
             cliente = nil

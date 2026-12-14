@@ -109,3 +109,8 @@ extension Calculos {
         return total
     }
 }
+
+/// Código fijo para el modo demostración de AccesoView.
+enum AccesoDemo {
+    static let codigo = "SUSAMIGOS"
+}

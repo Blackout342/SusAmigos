@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 enum Respaldo {
     /// Orden importa: primero lo que otros referencian.
-    static let entidades = ["Usuario", "Contacto", "Venta", "Compra", "Linea", "Abono", "Gasto", "Bitacora"]
+    static let entidades = ["Empresa", "Usuario", "Contacto", "Venta", "Compra", "Linea", "Abono", "Gasto", "Bitacora"]
     static let version = 1
 
     // MARK: Exportar
@@ -21,7 +21,7 @@ enum Respaldo {
     /// Los contactos y usuarios van siempre completos para que las notas se puedan enlazar al restaurar.
     static func exportar(ctx: NSManagedObjectContext, desde: Date? = nil) throws -> Data {
         var raiz: [String: Any] = ["version": version, "fecha": Date().timeIntervalSince1970,
-                                   "negocio": PersistenceController.shared.empresaActual().nombre ?? ""]
+                                   "negocio": PersistenceController.shared.nombreVisible]
         var notasIncluidas = Set<NSManagedObjectID>()
         for nombre in entidades {
             let r = NSFetchRequest<NSManagedObject>(entityName: nombre)
@@ -79,6 +79,14 @@ enum Respaldo {
         guard let raiz = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw NSError(domain: "Respaldo", code: 1, userInfo: [NSLocalizedDescriptionKey: "El archivo no es un respaldo válido."])
         }
+        let versionArchivo: Int? = {
+            if let n = raiz["version"] as? Int { return n }
+            if let n = raiz["version"] as? NSNumber { return n.intValue }
+            return nil
+        }()
+        guard versionArchivo == version else {
+            throw NSError(domain: "Respaldo", code: 2, userInfo: [NSLocalizedDescriptionKey: "Este respaldo no es la versión \(version)."])
+        }
         var resultado = Resultado()
         var porID: [String: NSManagedObject] = [:]
         var pendientes: [(NSManagedObject, [String: Any])] = []
@@ -93,6 +101,11 @@ enum Respaldo {
         for nombre in entidades {
             guard let lista = raiz[nombre] as? [[String: Any]],
                   let entidad = NSEntityDescription.entity(forEntityName: nombre, in: ctx) else { continue }
+            // Una sola Empresa por dispositivo: si ya hay una, no se inserta otra.
+            if nombre == "Empresa", ((try? ctx.count(for: Empresa.fetchRequest())) ?? 0) > 0 {
+                resultado.existentes += lista.count
+                continue
+            }
             for d in lista {
                 guard let id = d["id"] as? String else { continue }
                 if porID[id] != nil { resultado.existentes += 1; continue }
@@ -132,6 +145,30 @@ enum Respaldo {
         }
         try ctx.save()
         return resultado
+    }
+
+    /// Ventas, compras y gastos en CSV para abrirlos en una hoja de cálculo.
+    static func exportarCSV(ctx: NSManagedObjectContext) throws -> Data {
+        var filas = ["tipo,fecha,folio,contacto,kilos,total,estado"]
+        func fecha(_ d: Date?) -> String {
+            d?.formatted(.iso8601.year().month().day()) ?? ""
+        }
+        func celda(_ s: String) -> String {
+            s.contains(",") || s.contains("\"") ? "\"\(s.replacingOccurrences(of: "\"", with: "\"\""))\"" : s
+        }
+        for v in try ctx.fetch(Venta.fetchRequest()) {
+            filas.append(["venta", fecha(v.fecha), v.folioTexto, celda(v.cliente?.nombre ?? ""),
+                          "\(v.lineasArray.kilosTotal)", "\(v.total.valor)", v.estado ?? ""].joined(separator: ","))
+        }
+        for c in try ctx.fetch(Compra.fetchRequest()) {
+            filas.append(["compra", fecha(c.fecha), c.folioTexto, celda(c.proveedor?.nombre ?? ""),
+                          "\(c.lineasArray.kilosTotal)", "\(c.total.valor)", c.estado ?? ""].joined(separator: ","))
+        }
+        for g in try ctx.fetch(Gasto.fetchRequest()) {
+            filas.append(["gasto", fecha(g.fecha), "", celda(g.concepto ?? ""), "",
+                          "\(g.monto.valor)", g.estado ?? ""].joined(separator: ","))
+        }
+        return Data(filas.joined(separator: "\n").utf8)
     }
 
     // MARK: Respaldo automático diario (copia local, guarda los últimos 15)

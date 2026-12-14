@@ -12,6 +12,8 @@ final class Sesion {
 
     /// Al abrir la app siempre empieza bloqueada.
     var bloqueado = true
+    /// El último PIN escrito fue el de fábrica: hay que cambiarlo antes de usar la app.
+    var debeCambiarPIN = false
     private var salioEn: Date?
 
     static func bloquear(cambiarUsuario: Bool = false) {
@@ -24,10 +26,11 @@ final class Sesion {
     /// La app dejó de estar al frente.
     static func salio() { shared.salioEn = Date() }
 
-    /// La app volvió: si pasó más tiempo del permitido, se bloquea.
+    /// La app volvió: si pasó más tiempo del permitido, se bloquea. En demo no pide PIN.
     static func volvio() {
-        let minutos = UserDefaults.standard.object(forKey: "minutosBloqueo") as? Int ?? 5
         defer { shared.salioEn = nil }
+        if PersistenceController.shared.enDemo { return }
+        let minutos = UserDefaults.standard.object(forKey: "minutosBloqueo") as? Int ?? 5
         guard minutos > 0, let salio = shared.salioEn else { return }
         if Date().timeIntervalSince(salio) > Double(minutos * 60) { shared.bloqueado = true }
     }
@@ -41,6 +44,10 @@ final class Navegacion {
     var seccion: Seccion = .inicio
     /// Abrir el cierre del día (al tocar la notificación).
     var mostrarCierre = false
+    /// Atajos de teclado: la pantalla correspondiente abre la hoja al ver la bandera.
+    var abrirNuevaVenta = false
+    var abrirNuevaCompra = false
+    var buscarPendiente = false
 
     static func ir(_ s: Seccion) { shared.seccion = s }
 }

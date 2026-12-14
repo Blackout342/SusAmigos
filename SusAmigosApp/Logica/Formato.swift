@@ -23,6 +23,9 @@ extension Decimal {
     var dinero: String {
         formatted(.currency(code: "MXN").locale(Locale(identifier: "es_MX")))
     }
+
+    /// Kilos con un decimal como máximo: "12.5 kg".
+    var kg: String { "\(formatted(.number.precision(.fractionLength(0...1)))) kg" }
 }
 
 extension Optional where Wrapped == NSDecimalNumber {

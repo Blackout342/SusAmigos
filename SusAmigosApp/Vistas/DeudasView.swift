@@ -111,6 +111,7 @@ struct DeudasView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { imprimir = true } label: { Label("Imprimir", systemImage: "printer") }
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $imprimir) {

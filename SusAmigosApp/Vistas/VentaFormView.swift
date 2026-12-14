@@ -12,7 +12,8 @@ struct VentaFormView: View {
     var clienteInicial: Contacto? = nil
     /// Renglones ya llenados (por ejemplo, los que preparó el asistente).
     var renglonesIniciales: [RenglonBorrador] = []
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
 
     @State private var cliente: Contacto?
@@ -40,8 +41,7 @@ struct VentaFormView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
+            ScrollView {
                     VStack(spacing: 10) {
                         if let aviso {
                             Label(aviso, systemImage: "checkmark.circle.fill")
@@ -73,10 +73,10 @@ struct VentaFormView: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     .padding(12)
-                }
-                barraTotal
             }
-            .navigationTitle(venta == nil ? "Nueva venta" : "Editar folio \(venta!.folioTexto)")
+            // La barra queda encima del teclado: el scroll se encoge y los campos no quedan tapados.
+            .safeAreaInset(edge: .bottom, spacing: 0) { barraTotal }
+            .navigationTitle(venta == nil ? "Nueva venta" : "Editar folio \(venta?.folioTexto ?? "")")
             .tecladoConListo()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } }
@@ -91,6 +91,7 @@ struct VentaFormView: View {
                 }
             }
         }
+        .formularioCentrado()
         .tamanoMac(560, 540)
     }
 
@@ -310,13 +311,12 @@ struct VentaFormView: View {
             v = existente
             let viejos = ((existente.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
             antes = "\(existente.total.valor.dinero) [\(resumenRenglones(viejos))]"
-            for l in (existente.lineas as? Set<Linea>) ?? [] { ctx.delete(l) }
+            for l in (existente.lineas as? Set<Linea>) ?? [] { repo.eliminar(l) }
             v.estado = Estado.editada
             v.modificadoPor = UsuarioActual.nombre
             v.modificadoEn = .now
         } else {
-            v = Venta(context: ctx)
-            PersistenceController.shared.asignar(v)
+            v = repo.nuevaVenta()
             v.id = UUID()
             v.folio = Folios.siguiente("Venta", ctx: ctx)
             v.estado = Estado.activa
@@ -329,8 +329,7 @@ struct VentaFormView: View {
         v.total = NSDecimalNumber(decimal: total)
 
         for (i, r) in renglones.enumerated() {
-            let l = Linea(context: ctx)
-            PersistenceController.shared.asignar(l)
+            let l = repo.nuevaLinea()
             l.id = UUID()
             l.orden = Int16(i)
             l.producto = r.productoGuardado
@@ -346,8 +345,7 @@ struct VentaFormView: View {
             Registro.anotar(ctx, accion: "creó", entidad: "Venta", referencia: v.id, folio: v.folio,
                             detalle: "Venta a \(cliente?.nombre ?? ""): \(despues)")
             if pago > 0, let c = cliente {
-                let a = Abono(context: ctx)
-                PersistenceController.shared.asignar(a)
+                let a = repo.nuevoAbono()
                 a.id = UUID()
                 a.contacto = c
                 a.monto = NSDecimalNumber(decimal: pago)
@@ -365,11 +363,11 @@ struct VentaFormView: View {
             Registro.anotar(ctx, accion: "editó", entidad: "Venta", referencia: v.id, folio: v.folio,
                             detalle: "Antes: \(antes) → Después: \(despues)")
         }
-        try? ctx.save()
+        try? repo.guardar()
         // IMPRESION_INICIO
         if imprimirAlGuardar {
             let data = GeneradorPDF.generar(Reportes.ticket(v), formato: .ticket,
-                                            negocio: PersistenceController.shared.empresaActual().nombre ?? "")
+                                            negocio: PersistenceController.shared.nombreVisible)
             Impresora.imprimir(data, nombre: "Venta \(v.folioTexto)", formato: .ticket)
         }
         // IMPRESION_FIN

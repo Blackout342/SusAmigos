@@ -11,7 +11,8 @@ struct AccesoView: View {
     /// Se llama cuando el PIN es correcto.
     let alEntrar: () -> Void
 
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @FetchRequest(sortDescriptors: [SortDescriptor(\Usuario.nombre)], predicate: NSPredicate(format: "activo == YES"))
     private var usuarios: FetchedResults<Usuario>
     @AppStorage("usuarioActualID") private var usuarioID = ""
@@ -42,6 +43,9 @@ struct AccesoView: View {
                 alEntrar()
             }
             .environment(\.managedObjectContext, ctx)
+        }
+        .overlay(alignment: .bottom) {
+            BotonModoDemostracion(alEntrar: alEntrar)
         }
     }
 
@@ -88,6 +92,52 @@ struct AccesoView: View {
             .frame(maxWidth: 560)
         }
         .padding(36)
+    }
+}
+
+/// El revisor entra con el código fijo, sin PIN. Los ejemplos quedan en memoria.
+struct BotonModoDemostracion: View {
+    var alEntrar: () -> Void = {}
+    @State private var pedirDemo = false
+    @State private var codigoDemo = ""
+    @State private var errorDemo: String?
+
+    var body: some View {
+        Button("Modo demostración") { pedirDemo = true }
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .padding(.bottom, 12)
+            .efectoPuntero()
+            .alert("Modo demostración", isPresented: $pedirDemo) {
+                TextField("Código", text: $codigoDemo)
+                Button("Entrar") { Task { await entrarDemo() } }
+                Button("Cancelar", role: .cancel) { codigoDemo = "" }
+            } message: {
+                Text(errorDemo ?? "Escribe el código. Los ejemplos se quedan en memoria y no tocan tus datos ni iCloud.")
+            }
+            .alert("Código incorrecto", isPresented: Binding(
+                get: { errorDemo != nil },
+                set: { if !$0 { errorDemo = nil } }
+            )) {
+                Button("Aceptar") { errorDemo = nil }
+            } message: {
+                Text(errorDemo ?? "")
+            }
+    }
+
+    /// Abre el contenedor en memoria si el código coincide.
+    private func entrarDemo() async {
+        let escrito = codigoDemo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard escrito.caseInsensitiveCompare(AccesoDemo.codigo) == .orderedSame else {
+            errorDemo = "Ese código no abre la demostración."
+            codigoDemo = ""
+            return
+        }
+        if await PersistenceController.shared.entrarEnDemostracion() {
+            alEntrar()
+        } else {
+            errorDemo = "No se pudo abrir la demostración."
+        }
     }
 }
 
@@ -197,6 +247,8 @@ struct TecladoPIN: View {
         if PIN.verificar(pin, de: usuario) {
             PIN.limpiarFallos(usuario)
             Biometria.marcarPIN(usuario)
+            // 3430 solo sirve para entrar la primera vez.
+            Sesion.shared.debeCambiarPIN = pin == PIN.porDefecto
             alAcertar()
         } else {
             PIN.registrarFallo(usuario)
@@ -222,7 +274,10 @@ struct Sacudida: GeometryEffect {
 /// Cambiar el PIN propio (pide el actual).
 struct CambiarPINView: View {
     @ObservedObject var usuario: Usuario
-    @Environment(\.managedObjectContext) private var ctx
+    /// Si es true, no se puede cerrar hasta elegir un PIN distinto del de fábrica.
+    var obligatorio = false
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
     @State private var actual = ""
     @State private var nuevo = ""
@@ -247,8 +302,11 @@ struct CambiarPINView: View {
             .formStyle(.grouped)
             .navigationTitle("Cambiar PIN")
             .tecladoConListo()
+            .interactiveDismissDisabled(obligatorio)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                if !obligatorio {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Guardar", action: guardar).disabled(!listo) }
             }
         }
@@ -258,10 +316,15 @@ struct CambiarPINView: View {
     private func guardar() {
         guard PIN.verificar(actual, de: usuario) else { mensaje = "El PIN actual no es correcto"; return }
         guard PIN.valido(nuevo) else { mensaje = "El PIN debe ser de 4 números"; return }
+        if obligatorio && nuevo == PIN.porDefecto {
+            mensaje = "Elige un PIN distinto del que trae la app."
+            return
+        }
         PIN.asignar(nuevo, a: usuario)
         Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: usuario.id,
                         detalle: "\(usuario.nombre ?? "") cambió su PIN")
-        try? ctx.save()
+        try? repo.guardar()
+        if obligatorio { Sesion.shared.debeCambiarPIN = false }
         dismiss()
     }
 }

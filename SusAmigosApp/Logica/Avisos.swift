@@ -17,7 +17,7 @@ enum MensajeCobro {
     /// Texto base, siempre correcto (las cifras salen de la base, no de la IA).
     static func plantilla(_ c: Contacto) -> String {
         let nombre = (c.nombre ?? "").split(separator: " ").first.map(String.init) ?? ""
-        let negocio = PersistenceController.shared.empresaActual().nombre ?? PersistenceController.nombreNegocio
+        let negocio = PersistenceController.shared.nombreVisible
         guard c.saldo > 0 else {
             return "Hola \(nombre), buen día. Le escribimos de \(negocio). "
         }
@@ -159,7 +159,7 @@ enum Avisos {
         let repetidos = vistos.filter { $0.value > 1 }.keys.sorted()
         if !repetidos.isEmpty {
             lista.append(Aviso(tipo: .folio, titulo: "Folios de venta repetidos",
-                               detalle: "Folio " + repetidos.prefix(5).map(Folios.texto).joined(separator: ", ")
+                               detalle: "Folio " + repetidos.prefix(5).map { Folios.texto($0) }.joined(separator: ", ")
                                     + ". Revisa en Ventas; pasa al capturar en dos teléfonos sin internet."))
         }
         return lista

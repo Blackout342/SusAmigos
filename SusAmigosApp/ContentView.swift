@@ -1,6 +1,6 @@
 //
 //  ContentView.swift
-//  Navegación principal: barra lateral en Mac, pestañas en iPhone.
+//  Navegación: barra lateral en iPad/Mac (ancho regular) y rueda en iPhone o Split View angosto.
 //
 
 import SwiftUI
@@ -11,13 +11,28 @@ import UIKit
 
 struct ContentView: View {
     @AppStorage("usuarioActualID") private var usuarioID = ""
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.horizontalSizeClass) private var claseHorizontal
     @Environment(\.scenePhase) private var fase
+    @State private var persistencia = PersistenceController.shared
+    @Bindable private var nav = Navegacion.shared
+
+    /// iPad y Mac a pantalla ancha. En Split View angosto (compact) se queda la rueda.
+    private var esRegular: Bool { claseHorizontal != .compact }
+
+    /// Orden de la barra lateral. Contactos abre clientes; proveedores sigue en la misma lista.
+    private let barra: [Seccion] = [
+        .inicio, .ventas, .compras, .gastos, .deudas, .caja, .inventario,
+        .clientes, .proveedores, .reportes, .preguntar, .bitacora, .ajustes
+    ]
 
     var body: some View {
         Group {
-            // Bloqueado: no se dibuja nada de la app (ni la barra de herramientas).
-            if Sesion.shared.bloqueado {
+            // Primero se abre el store, luego se elige el negocio y al final se pide el PIN.
+            if !persistencia.listo && !persistencia.enDemo {
+                EsperaArranque()
+            } else if persistencia.necesitaEleccion {
+                EleccionNegocio()
+            } else if Sesion.shared.bloqueado && !persistencia.enDemo {
                 AccesoView { Sesion.desbloquear() }
                     .id(usuarioID)
                     .transition(.opacity)
@@ -27,7 +42,6 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: Sesion.shared.bloqueado)
         #if os(macOS)
-        // Ventana mínima: las hojas (nueva venta, cobro…) caben completas con sus botones.
         .frame(minWidth: 860, minHeight: 640)
         #endif
         .onChange(of: fase) { _, nueva in
@@ -37,60 +51,141 @@ struct ContentView: View {
             @unknown default: break
             }
         }
-        .onAppear {
-            Perfiles.migrarNombreViejo(ctx: ctx)
-            PIN.asignarPorDefecto(ctx: ctx)
+        .onChange(of: persistencia.listo) { _, listo in
+            guard listo, !persistencia.enDemo else { return }
+            prepararArranque()
+            Respaldo.automatico(ctx: persistencia.contextoActivo)
+            if !persistencia.modoLocal { Sincronizacion.shared.iniciar() }
         }
+        .task {
+            // Si el store ya estaba listo al aparecer la vista, onChange no dispara.
+            guard persistencia.listo, !persistencia.enDemo else { return }
+            prepararArranque()
+        }
+        .background { atajosTeclado }
     }
 
-    @ViewBuilder
     private var principal: some View {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            PrincipalConRueda()
-        } else {
-            pestanas
+        VStack(spacing: 0) {
+            if persistencia.enDemo {
+                HStack {
+                    Text("DEMO").font(.caption.bold())
+                    Spacer()
+                    Button("Salir") { persistencia.salirDeDemostracion() }
+                        .font(.caption.bold())
+                        .buttonStyle(.plain)
+                }
+                .foregroundStyle(.white)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity)
+                .background(.orange)
+            } else if persistencia.modoLocal {
+                Text("Sin conexión a iCloud, los cambios se guardan en este dispositivo")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .background(Color.orange.opacity(0.18))
+            }
+            if esRegular {
+                columna
+            } else {
+                PrincipalConRueda()
+            }
         }
-        #else
-        pestanas
-        #endif
+        // El PIN de fábrica abre la sesión, pero no se puede seguir usándolo.
+        .sheet(isPresented: Binding(
+            get: { Sesion.shared.debeCambiarPIN && !persistencia.enDemo },
+            set: { _ in }
+        )) {
+            if let usuario = Perfiles.actual(ctx: persistencia.contextoActivo) {
+                CambiarPINView(usuario: usuario, obligatorio: true)
+            }
+        }
     }
 
-    private var pestanas: some View {
-        @Bindable var nav = Navegacion.shared
-        return TabView(selection: $nav.seccion) {
-            Tab(Seccion.inicio.titulo, systemImage: Seccion.inicio.icono, value: Seccion.inicio) { Seccion.inicio.vista }
-            Tab(Seccion.preguntar.titulo, systemImage: Seccion.preguntar.icono, value: Seccion.preguntar) { Seccion.preguntar.vista }
-            TabSection("Día a día") {
-                Tab(Seccion.ventas.titulo, systemImage: Seccion.ventas.icono, value: Seccion.ventas) { Seccion.ventas.vista }
-                Tab(Seccion.compras.titulo, systemImage: Seccion.compras.icono, value: Seccion.compras) { Seccion.compras.vista }
-                Tab(Seccion.caja.titulo, systemImage: Seccion.caja.icono, value: Seccion.caja) { Seccion.caja.vista }
-                Tab(Seccion.gastos.titulo, systemImage: Seccion.gastos.icono, value: Seccion.gastos) { Seccion.gastos.vista }
+    /// Barra lateral + detalle. La sección es la misma que usa la rueda.
+    private var columna: some View {
+        NavigationSplitView {
+            List(selection: Binding(
+                get: { nav.seccion },
+                set: { if let s = $0 { nav.seccion = s } }
+            )) {
+                ForEach(barra) { s in
+                    Label(tituloBarra(s), systemImage: s.icono)
+                        .tag(s)
+                }
             }
-            TabSection("Cuentas") {
-                Tab(Seccion.clientes.titulo, systemImage: Seccion.clientes.icono, value: Seccion.clientes) { Seccion.clientes.vista }
-                Tab(Seccion.proveedores.titulo, systemImage: Seccion.proveedores.icono, value: Seccion.proveedores) { Seccion.proveedores.vista }
-                Tab(Seccion.deudas.titulo, systemImage: Seccion.deudas.icono, value: Seccion.deudas) { Seccion.deudas.vista }
-            }
-            TabSection("Control") {
-                Tab(Seccion.inventario.titulo, systemImage: Seccion.inventario.icono, value: Seccion.inventario) { Seccion.inventario.vista }
-                Tab(Seccion.reportes.titulo, systemImage: Seccion.reportes.icono, value: Seccion.reportes) { Seccion.reportes.vista }
-                Tab(Seccion.bitacora.titulo, systemImage: Seccion.bitacora.icono, value: Seccion.bitacora) { Seccion.bitacora.vista }
-                Tab(Seccion.ajustes.titulo, systemImage: Seccion.ajustes.icono, value: Seccion.ajustes) { Seccion.ajustes.vista }
-            }
+            .navigationTitle("Sus Amigos")
+        } detail: {
+            nav.seccion.vista
         }
-        .tabViewStyle(.sidebarAdaptable)
+    }
+
+    /// Perfil heredado y PIN de fábrica, cuando el store real ya está abierto.
+    private func prepararArranque() {
+        let contexto = persistencia.contextoActivo
+        Perfiles.migrarNombreViejo(ctx: contexto)
+        PIN.asignarPorDefecto(ctx: contexto)
+    }
+
+    private func tituloBarra(_ s: Seccion) -> String {
+        if s == .clientes { return "Contactos" }
+        return s.titulo
+    }
+
+    /// ⌘N venta, ⌘⇧N compra, ⌘F buscar, ⌘R reportes. Sirven en iPad con teclado y en Mac.
+    private var atajosTeclado: some View {
+        Group {
+            Button("Nueva venta") {
+                nav.seccion = .ventas
+                nav.abrirNuevaVenta = true
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            Button("Nueva compra") {
+                nav.seccion = .compras
+                nav.abrirNuevaCompra = true
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Buscar") {
+                let conBusqueda: Set<Seccion> = [.ventas, .clientes, .proveedores, .bitacora]
+                if !conBusqueda.contains(nav.seccion) { nav.seccion = .ventas }
+                nav.buscarPendiente = true
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            Button("Reportes") { nav.seccion = .reportes }
+                .keyboardShortcut("r", modifiers: .command)
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-/// Pantalla temporal para secciones que aún no construimos.
-struct Pendiente: View {
-    let titulo: String
+/// Espera a que abra el store. A los 8 s ofrece la demostración para no quedarse en blanco.
+private struct EsperaArranque: View {
+    @State private var persistencia = PersistenceController.shared
+    @State private var tarda = false
+
     var body: some View {
-        NavigationStack {
-            ContentUnavailableView(titulo, systemImage: "hammer",
-                                   description: Text("Próximamente"))
-                .navigationTitle(titulo)
+        VStack(spacing: 16) {
+            ProgressView("Abriendo el negocio…")
+            if tarda {
+                Text("Está tardando más de lo normal")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                BotonModoDemostracion()
+            }
+        }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            guard !persistencia.listo, !persistencia.enDemo else { return }
+            tarda = true
         }
     }
 }

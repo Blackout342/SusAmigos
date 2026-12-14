@@ -416,7 +416,7 @@ enum Impresora {
         c.present(animated: true)
         #else
         guard let doc = PDFDocument(data: data) else { return }
-        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo.shared
         if formato == .ticket, let pagina = doc.page(at: 0) {
             info.paperSize = pagina.bounds(for: .mediaBox).size
             info.topMargin = 0; info.bottomMargin = 0; info.leftMargin = 0; info.rightMargin = 0

@@ -41,7 +41,7 @@ final class Sincronizacion {
     private static let claveSubida = "ultimaSubidaICloud"
 
     var estado: Estado {
-        guard PersistenceController.usarICloud else { return .soloEsteEquipo }
+        guard PersistenceController.usarICloud, !PersistenceController.shared.modoLocal, !PersistenceController.shared.enDemo else { return .soloEsteEquipo }
         if !enLinea { return .sinInternet(pendientes) }
         if let ultimoError { return .error(ultimoError) }
         if subiendo || pendientes > 0 { return .subiendo }
@@ -99,7 +99,7 @@ final class Sincronizacion {
 
     /// Registros creados o modificados después de la última subida a iCloud.
     func recalcular() {
-        guard PersistenceController.usarICloud else { pendientes = 0; return }
+        guard PersistenceController.usarICloud, !PersistenceController.shared.modoLocal, !PersistenceController.shared.enDemo else { pendientes = 0; return }
         let ctx = PersistenceController.shared.container.viewContext
         let desde = (ultimaSubida ?? .distantPast) as NSDate
         var n = 0

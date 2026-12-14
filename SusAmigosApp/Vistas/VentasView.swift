@@ -10,9 +10,12 @@ struct VentasView: View {
     @FetchRequest(sortDescriptors: [SortDescriptor(\Venta.fecha, order: .reverse)],
                   predicate: Rango.dia(.now), animation: .default)
     private var ventas: FetchedResults<Venta>
+    @Environment(\.horizontalSizeClass) private var clase
+    @Bindable private var nav = Navegacion.shared
     @State private var mostrarNueva = false
     @State private var dia = Date()
     @State private var busqueda = ""
+    @State private var buscarAbierto = false
 
     /// Con búsqueda se buscan TODAS las ventas (por folio o cliente); sin búsqueda, solo las del día.
     private var visibles: [Venta] { Array(ventas) }
@@ -44,40 +47,10 @@ struct VentasView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                ResumenDia(titulo: busqueda.isEmpty ? "Vendido en el día" : "Total encontrado",
-                           total: totalDia.dinero, icono: "cart.fill", color: .blue,
-                           datos: [
-                               DatoResumen(titulo: activas.count == 1 ? "nota" : "notas", valor: "\(activas.count)",
-                                           detalle: canceladas > 0 ? "\(canceladas) canceladas" : nil),
-                               DatoResumen(titulo: "cuartos", valor: "\(lineas.cuartosRes)",
-                                           detalle: lineas.cuartosRes > 0 ? Canales.texto(lineas.cuartosRes) : nil),
-                               DatoResumen(titulo: "kilos", valor: lineas.kilosTotal.kg),
-                           ])
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-
-                // Solo aparece si no hay internet o hay un error al subir.
-                EstadoConexion(compacto: true)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-
-                if visibles.isEmpty {
-                    if busqueda.isEmpty {
-                        FilaVacia(titulo: "Sin ventas este día", icono: "cart", detalle: "Registra una con el botón +")
-                    } else {
-                        FilaVacia(titulo: "Nada con \"\(busqueda)\"", icono: "magnifyingglass")
-                    }
-                }
-                ForEach(visibles) { v in
-                    NavigationLink(value: v) { VentaFila(venta: v, conFecha: !busqueda.isEmpty) }
-                        .filaTarjeta()
-                }
+            Group {
+                if clase == .regular { tablaAncha } else { listaCompacta }
             }
-            .listStyle(.plain)
-            .searchable(text: $busqueda, prompt: "Folio o cliente")
+            .searchable(text: $busqueda, isPresented: $buscarAbierto, prompt: "Folio o cliente")
             .fondoApp()
             .navigationTitle("Ventas")
             .tituloCompacto()
@@ -88,13 +61,87 @@ struct VentasView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button { mostrarNueva = true } label: { Label("Nueva venta", systemImage: "plus") }
-                        .keyboardShortcut("n")
+                        .efectoPuntero()
                 }
             }
             .sheet(isPresented: $mostrarNueva) { VentaFormView(venta: nil) }
             .onChange(of: dia) { _, _ in actualizarFiltro() }
             .onChange(of: busqueda) { _, _ in actualizarFiltro() }
+            .onChange(of: nav.abrirNuevaVenta) { _, abrir in
+                guard abrir else { return }
+                mostrarNueva = true
+                nav.abrirNuevaVenta = false
+            }
+            .onChange(of: nav.buscarPendiente) { _, pedir in
+                guard pedir, nav.seccion == .ventas else { return }
+                buscarAbierto = true
+                nav.buscarPendiente = false
+            }
+            .onAppear {
+                if nav.abrirNuevaVenta { mostrarNueva = true; nav.abrirNuevaVenta = false }
+                if nav.buscarPendiente && nav.seccion == .ventas { buscarAbierto = true; nav.buscarPendiente = false }
+            }
         }
+    }
+
+    /// En iPad/Mac el listado es una tabla con las columnas del día.
+    private var tablaAncha: some View {
+        VStack(spacing: 0) {
+            ResumenDia(titulo: busqueda.isEmpty ? "Vendido en el día" : "Total encontrado",
+                       total: totalDia.dinero, icono: "cart.fill", color: .blue,
+                       datos: datosResumen)
+                .padding(12)
+            Table(visibles) {
+                TableColumn("Fecha") { v in
+                    NavigationLink(value: v) {
+                        Text((v.fecha ?? .distantPast).formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+                TableColumn("Cliente") { Text($0.cliente?.nombre ?? "—") }
+                TableColumn("Kilos") { Text($0.lineasArray.kilosTotal.kg) }
+                TableColumn("Total") { Text($0.total.valor.dinero) }
+                TableColumn("Saldo") { Text($0.cliente.map { $0.saldo.dinero } ?? "—") }
+            }
+        }
+    }
+
+    private var listaCompacta: some View {
+        List {
+            ResumenDia(titulo: busqueda.isEmpty ? "Vendido en el día" : "Total encontrado",
+                       total: totalDia.dinero, icono: "cart.fill", color: .blue,
+                       datos: datosResumen)
+            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            EstadoConexion(compacto: true)
+                .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            if visibles.isEmpty {
+                if busqueda.isEmpty {
+                    FilaVacia(titulo: "Sin ventas este día", icono: "cart", detalle: "Registra una con el botón +")
+                } else {
+                    FilaVacia(titulo: "Nada con \"\(busqueda)\"", icono: "magnifyingglass")
+                }
+            }
+            ForEach(visibles) { v in
+                NavigationLink(value: v) { VentaFila(venta: v, conFecha: !busqueda.isEmpty) }
+                    .filaTarjeta()
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private var datosResumen: [DatoResumen] {
+        [
+            DatoResumen(titulo: activas.count == 1 ? "nota" : "notas", valor: "\(activas.count)",
+                        detalle: canceladas > 0 ? "\(canceladas) canceladas" : nil),
+            DatoResumen(titulo: "cuartos", valor: "\(lineas.cuartosRes)",
+                        detalle: lineas.cuartosRes > 0 ? Canales.texto(lineas.cuartosRes) : nil),
+            DatoResumen(titulo: "kilos", valor: lineas.kilosTotal.kg),
+        ]
     }
 }
 
@@ -190,7 +237,8 @@ struct EstadoEtiqueta: View {
 
 struct VentaDetalleView: View {
     @ObservedObject var venta: Venta
-    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.repositorio) private var repo
+    private var ctx: NSManagedObjectContext { repo.contexto }
     @State private var editar = false
     @State private var confirmarCancelar = false
     @State private var imprimir = false
@@ -274,7 +322,7 @@ struct VentaDetalleView: View {
         Registro.anotar(ctx, accion: "canceló", entidad: "Venta", referencia: venta.id, folio: venta.folio,
                         detalle: "Venta de \(venta.total.valor.dinero) a \(venta.cliente?.nombre ?? "")")
         Acciones.cancelarPagos(de: venta.cliente, texto: "Pago en nota folio \(venta.folioTexto)", ctx: ctx)
-        try? ctx.save()
+        try? repo.guardar()
     }
 }
 
