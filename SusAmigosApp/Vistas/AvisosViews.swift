@@ -15,6 +15,8 @@ struct PanelAvisos: View {
     @FetchRequest(sortDescriptors: [], predicate: Rango.dia(.now)) private var hoy: FetchedResults<Venta>
     @FetchRequest(sortDescriptors: [], predicate: Rango.dia(.now)) private var abonosHoy: FetchedResults<Abono>
 
+    @State private var hoyClave = Date.now.claveDia
+
     var body: some View {
         Group {
             if avisos.isEmpty {
@@ -34,12 +36,16 @@ struct PanelAvisos: View {
                 }
             }
         }
-        .task(id: "\(hoy.count)-\(abonosHoy.count)") { avisos = Avisos.calcular(ctx: ctx) }
+        .task(id: "\(hoy.count)-\(abonosHoy.count)-\(RespaldoAutomatico.shared.aviso?.detalle ?? "")-\(Integridad.shared.pendientes.count)-\(hoyClave)") { avisos = Avisos.calcular(ctx: ctx) }
         .sheet(item: $cobrar) { MensajeCobroView(contacto: $0) }
+        .alCambiarDia { _ in
+            hoy.nsPredicate = Rango.dia(.now); abonosHoy.nsPredicate = Rango.dia(.now)
+            hoyClave = Date.now.claveDia
+        }
     }
 
     private func color(_ t: Aviso.Tipo) -> Color {
-        switch t { case .cobro: .red; case .precio: .blue; case .inventario: .orange; case .folio: .purple }
+        switch t { case .respaldo: .red; case .datos: .orange; case .cobro: .red; case .precio: .blue; case .inventario: .orange; case .folio: .purple }
     }
 
     private func fila(_ a: Aviso) -> some View {
@@ -50,6 +56,10 @@ struct PanelAvisos: View {
                 Text(a.detalle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
+            if a.tipo == .respaldo {
+                Button("Ajustes") { Navegacion.ir(.ajustes) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
             if let c = a.contacto {
                 Button { cobrar = c } label: {
                     Label("Cobrar", systemImage: "message.fill").font(.caption.weight(.semibold))

@@ -6,7 +6,7 @@
 import CoreData
 import Foundation
 
-enum PuertaIntent {
+nonisolated enum PuertaIntent {
     static let configurar = "Abre Sus Amigos para configurarla"
     static let espera = "Sus Amigos todavía se está abriendo."
 
@@ -14,12 +14,15 @@ enum PuertaIntent {
         case listo(NSManagedObjectContext)
         case configurar
         case espera
+        case apagado
     }
+    static let apagado = "Siri está apagado para este negocio. Se enciende en Ajustes, Seguridad."
 
     /// Espera a que el store real abra, con el mismo tope de 12 s del arranque.
     @MainActor
     static func contexto() async -> Resultado {
         let p = PersistenceController.shared
+        guard Preferencia.bool(Pref.siri) else { return .apagado }
         if p.enDemo || PersistenceController.decision == .pendiente { return .configurar }
         if !p.listo {
             let abrio = await conTope(12, valorSiVence: false) {

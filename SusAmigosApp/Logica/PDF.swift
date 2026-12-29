@@ -117,15 +117,9 @@ enum GeneradorPDF {
         return (data, ctx)
     }
 
-    /// Datos del negocio para tickets (se capturan en Ajustes).
-    static var datosNegocio: String {
-        let d = UserDefaults.standard
-        return [d.string(forKey: "negocioDireccion"), d.string(forKey: "negocioTelefono").map { "Tel. \($0)" }]
-            .compactMap { $0 }.filter { !$0.isEmpty && $0 != "Tel. " }.joined(separator: " · ")
-    }
-    static var mensajeTicket: String {
-        UserDefaults.standard.string(forKey: "mensajeTicket") ?? "¡Gracias por su compra!"
-    }
+    /// Datos del negocio para tickets. Se capturan en Ajustes y son los mismos en todos los equipos.
+    static var datosNegocio: String { DatosTicket.encabezado(PersistenceController.shared.empresaActual()) }
+    static var mensajeTicket: String { DatosTicket.mensaje(PersistenceController.shared.empresaActual()) }
 
     static var pieImpresion: String {
         "Impreso \(Date().formatted(date: .abbreviated, time: .shortened)) por \(UsuarioActual.nombre)"
@@ -246,7 +240,9 @@ private struct Carta {
             for (j, (c, w)) in zip(r.columnas, ws).enumerated() {
                 let texto = j < f.celdas.count ? f.celdas[j] : ""
                 let peso: PFont.Weight = (f.estilo == .negrita || f.estilo == .seccion) ? .semibold : .regular
-                GeneradorPDF.dibujar(texto, en: CGRect(x: x + 4, y: y + 3, width: w - 8, height: altoFila),
+                // El título de una sección ocupa todo el renglón, no solo la primera columna.
+                let titulo = f.estilo == .seccion && j == 0 && f.celdas.dropFirst().allSatisfy(\.isEmpty)
+                GeneradorPDF.dibujar(texto, en: CGRect(x: x + 4, y: y + 3, width: (titulo ? ancho : w) - 8, height: altoFila),
                                      GeneradorPDF.attrs(8.5, peso, gris: f.estilo == .tachado,
                                                         derecha: c.derecha, tachado: f.estilo == .tachado))
                 x += w

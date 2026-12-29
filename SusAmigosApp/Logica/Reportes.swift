@@ -39,8 +39,15 @@ enum Reportes {
         r.totales = [("Total kilos", kg(lineas.kilosTotal))]
         if lineas.cuartosRes > 0 { r.totales.append(("Cuartos", "\(lineas.cuartosRes) (\(Canales.texto(lineas.cuartosRes)))")) }
         if let c = v.cliente {
-            r.totales.append(("Saldo anterior", c.saldo(antesDe: v.fecha ?? .now).dinero))
+            let anterior = c.saldo(antesDe: v.fecha ?? .now)
+            let cancelada = v.estado == Estado.cancelada
+            let pagado = cancelada ? 0 : PagosNota.suma(PagosNota.activos(v))
+            r.totales.append(("Saldo anterior", anterior.dinero))
             r.totales.append(("Esta nota", v.total.valor.dinero))
+            if pagado > 0 { r.totales.append(("Pagó", (-pagado).dinero)) }
+            // Al reimprimir puede haber ventas o abonos posteriores: se dicen para que la suma cuadre.
+            let otros = c.saldo - (anterior + (cancelada ? 0 : v.total.valor) - pagado)
+            if otros != 0 && !cancelada { r.totales.append(("Otros movimientos", otros.dinero)) }
             r.totales.append(("Saldo actual", c.saldo.dinero))
         } else {
             r.totales.append(("Total", v.total.valor.dinero))
@@ -51,16 +58,18 @@ enum Reportes {
 
     // MARK: Ventas del día
 
-    static func ventasDelDia(_ dia: Date, ctx: NSManagedObjectContext) -> Reporte {
+    static func ventasDelDia(_ dia: Date, dispositivo: String = "Todos", ctx: NSManagedObjectContext) -> Reporte {
         let inicio = cal.startOfDay(for: dia)
         let fin = cal.date(byAdding: .day, value: 1, to: inicio) ?? dia
         let rv = Venta.fetchRequest()
         rv.predicate = NSPredicate(format: "fecha >= %@ AND fecha < %@", inicio as NSDate, fin as NSDate)
         rv.sortDescriptors = [NSSortDescriptor(key: "folio", ascending: true)]
-        let ventas = (try? ctx.fetch(rv)) ?? []
+        let todas = (try? ctx.fetch(rv)) ?? []
+        let ventas = todas.filter { Dispositivo.coincide($0.creadoEnDispositivo, filtro: dispositivo) }
 
         var r = Reporte(titulo: "Ventas del día")
         r.subtitulo = dia.formatted(.dateTime.weekday(.wide).day().month(.wide).year()).primeraMayuscula
+        if dispositivo != "Todos" { r.subtitulo += " · \(dispositivo)" }
         r.archivo = "Ventas \(fechaCorta(dia).replacingOccurrences(of: "/", with: "-"))"
         r.columnas = [ColumnaReporte(titulo: "Folio", peso: 0.7),
                       ColumnaReporte(titulo: "Hora", peso: 0.9, enTicket: false),
@@ -87,13 +96,15 @@ enum Reportes {
         r.datos = [("Notas", "\(ventas.count - canceladas)"), ("Canceladas", "\(canceladas)"),
                    ("Cuartos", "\(cuartos) · \(Canales.texto(cuartos))"), ("Kilos", kg(kilos))]
         r.totales = [("Cobrado en el día", cobrado.dinero), ("Total vendido", total.dinero)]
+        // El resumen usa el día completo, aunque la tabla esté filtrada a un mostrador.
+        anexarVentasPorDispositivo(&r, todas)
         return r
     }
 
     // MARK: Compras y ventas del día
 
     /// Todo lo que entró (compras) y salió (ventas) en el día, con totales y diferencia.
-    static func comprasYVentas(_ dia: Date, ctx: NSManagedObjectContext) -> Reporte {
+    static func comprasYVentas(_ dia: Date, dispositivo: String = "Todos", ctx: NSManagedObjectContext) -> Reporte {
         let inicio = cal.startOfDay(for: dia)
         let fin = cal.date(byAdding: .day, value: 1, to: inicio) ?? dia
         let rango = NSPredicate(format: "fecha >= %@ AND fecha < %@", inicio as NSDate, fin as NSDate)
@@ -107,6 +118,7 @@ enum Reportes {
         var r = Reporte(titulo: "Compras y ventas del día")
         r.subtitulo = dia.formatted(.dateTime.weekday(.wide).day().month(.wide).year()).primeraMayuscula
         r.archivo = "Compras y ventas \(fechaCorta(dia).replacingOccurrences(of: "/", with: "-"))"
+        if dispositivo != "Todos" { r.subtitulo += " · ventas de \(dispositivo)" }
         r.columnas = [ColumnaReporte(titulo: "Folio", peso: 0.8),
                       ColumnaReporte(titulo: "Hora", peso: 0.9, enTicket: false),
                       ColumnaReporte(titulo: "Cliente / proveedor", peso: 2.4, tituloTicket: "Nombre"),
@@ -125,12 +137,14 @@ enum Reportes {
 
         var sv = Suma(), sc = Suma()
         r.filas.append(FilaReporte(celdas: ["VENTAS", "", "", "", "", ""], estilo: .seccion))
-        if ventas.isEmpty { r.filas.append(FilaReporte(celdas: ["", "", "Sin ventas", "", "", ""])) }
-        for v in ventas {
+        let ventasVisibles = ventas.filter { Dispositivo.coincide($0.creadoEnDispositivo, filtro: dispositivo) }
+        if ventasVisibles.isEmpty { r.filas.append(FilaReporte(celdas: ["", "", "Sin ventas", "", "", ""])) }
+        for v in ventasVisibles {
             agregar(v.folioTexto, v.fecha, v.cliente?.nombre ?? "—", v.lineasArray, v.total.valor,
                     cancelada: v.estado == Estado.cancelada, en: &sv)
         }
         r.filas.append(FilaReporte(celdas: ["", "", "Total ventas", "\(sv.cuartos)", kg(sv.kilos), sv.total.dinero], estilo: .negrita))
+        anexarVentasPorDispositivo(&r, ventas)
 
         r.filas.append(FilaReporte(celdas: ["COMPRAS", "", "", "", "", ""], estilo: .seccion))
         if compras.isEmpty { r.filas.append(FilaReporte(celdas: ["", "", "Sin compras", "", "", ""])) }
@@ -344,5 +358,63 @@ enum Reportes {
         var t: Decimal = 0
         for a in (try? ctx.fetch(ra)) ?? [] { t += a.monto.valor }
         return t
+    }
+
+    /// Agrupa las ventas activas del día por el equipo que las registró.
+    private static func anexarVentasPorDispositivo(_ r: inout Reporte, _ ventas: [Venta]) {
+        var grupos: [String: (Decimal, Int)] = [:]
+        for v in ventas where v.estado != Estado.cancelada {
+            let clave = Dispositivo.visible(v.creadoEnDispositivo)
+            var actual = grupos[clave] ?? (Decimal(0), 0)
+            actual.0 += v.total.valor
+            actual.1 += 1
+            grupos[clave] = actual
+        }
+        let huecos = Array(repeating: "", count: max(0, r.columnas.count - 1))
+        r.filas.append(FilaReporte(celdas: ["VENTAS POR DISPOSITIVO"] + huecos, estilo: .seccion))
+        if grupos.isEmpty {
+            r.filas.append(FilaReporte(celdas: ["—"] + huecos))
+            return
+        }
+        for (nombre, suma) in grupos.sorted(by: { $0.value.0 > $1.value.0 }) {
+            var celdas = [nombre, "", "\(suma.1) notas"] + Array(repeating: "", count: max(0, r.columnas.count - 4))
+            celdas.append(suma.0.dinero)
+            r.filas.append(FilaReporte(celdas: celdas, estilo: .negrita))
+        }
+    }
+
+    /// Historial del periodo, con el dispositivo en su propia columna (también sale en el CSV).
+    static func bitacora(desde: Date, hasta: Date, dispositivo: String = "Todos", ctx: NSManagedObjectContext) -> Reporte {
+        let inicio = cal.startOfDay(for: desde)
+        let fin = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: hasta)) ?? hasta
+        let solicitud = Bitacora.fetchRequest()
+        solicitud.predicate = NSPredicate(format: "fecha >= %@ AND fecha < %@", inicio as NSDate, fin as NSDate)
+        solicitud.sortDescriptors = [NSSortDescriptor(key: "fecha", ascending: false)]
+        let lista = ((try? ctx.fetch(solicitud)) ?? []).filter { Dispositivo.coincide($0.dispositivo, filtro: dispositivo) }
+
+        var r = Reporte(titulo: "Bitácora")
+        r.subtitulo = "\(fechaCorta(inicio)) al \(fechaCorta(hasta))"
+        if dispositivo != "Todos" { r.subtitulo += " · \(dispositivo)" }
+        r.archivo = "Bitacora"
+        r.columnas = [ColumnaReporte(titulo: "Fecha", peso: 1.4),
+                      ColumnaReporte(titulo: "Usuario", peso: 1),
+                      ColumnaReporte(titulo: "Acción", peso: 0.8, enTicket: false),
+                      ColumnaReporte(titulo: "Qué", peso: 0.9),
+                      ColumnaReporte(titulo: "Folio", peso: 0.7, enTicket: false),
+                      ColumnaReporte(titulo: "Dispositivo", peso: 1.6),
+                      ColumnaReporte(titulo: "Detalle", peso: 2.6)]
+        for b in lista {
+            r.filas.append(FilaReporte(celdas: [
+                (b.fecha ?? .now).formatted(date: .abbreviated, time: .shortened),
+                b.usuario ?? "—",
+                b.accion ?? "",
+                b.entidad ?? "",
+                b.folio > 0 ? b.folioTexto : "—",
+                Dispositivo.visible(b.dispositivo),
+                b.detalle ?? "",
+            ]))
+        }
+        r.datos = [("Movimientos", "\(lista.count)")]
+        return r
     }
 }

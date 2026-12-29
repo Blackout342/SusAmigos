@@ -9,7 +9,7 @@ import Foundation
 import CoreData
 
 enum Consultas {
-    private static var ctx: NSManagedObjectContext { PersistenceController.shared.container.viewContext }
+    private static var ctx: NSManagedObjectContext { PersistenceController.shared.contextoActivo }
     private static let cal = Calendar.current
 
     static func normalizar(_ s: String) -> String {

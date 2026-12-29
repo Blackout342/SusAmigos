@@ -107,6 +107,7 @@ struct DeudasView: View {
             .fondoApp()
             .navigationTitle("Deudas")
             .tituloCompacto()
+            .botonAyuda("deudas")
             .navigationDestination(for: Contacto.self) { ContactoDetalleView(contacto: $0) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -116,7 +117,7 @@ struct DeudasView: View {
             }
             .sheet(isPresented: $imprimir) {
                 HojaImpresion(titulo: lado == .cliente ? "Lo que nos deben" : "Lo que debemos",
-                              reporte: Reportes.saldos(lado, ctx: PersistenceController.shared.container.viewContext),
+                              reporte: Reportes.saldos(lado, ctx: PersistenceController.shared.contextoActivo),
                               formato: $formato)
             }
         }

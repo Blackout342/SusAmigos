@@ -18,6 +18,7 @@ struct AccesoView: View {
     @AppStorage("usuarioActualID") private var usuarioID = ""
     @State private var elegido: Usuario?
     @State private var crear = false
+    @State private var mostrarAyuda = false
 
     var body: some View {
         ZStack {
@@ -44,8 +45,16 @@ struct AccesoView: View {
             }
             .environment(\.managedObjectContext, ctx)
         }
-        .overlay(alignment: .bottom) {
-            BotonModoDemostracion(alEntrar: alEntrar)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 2) {
+                Button("Ayuda") { mostrarAyuda = true }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                BotonModoDemostracion(alEntrar: alEntrar)
+            }
+        }
+        .sheet(isPresented: $mostrarAyuda) {
+            ManualView()
         }
     }
 
@@ -95,49 +104,32 @@ struct AccesoView: View {
     }
 }
 
-/// El revisor entra con el código fijo, sin PIN. Los ejemplos quedan en memoria.
+/// Abre ejemplos en memoria, sin PIN ni código: no hay nada real que proteger.
+/// Se confirma antes, para que nadie capture ahí una venta de verdad.
 struct BotonModoDemostracion: View {
     var alEntrar: () -> Void = {}
-    @State private var pedirDemo = false
-    @State private var codigoDemo = ""
-    @State private var errorDemo: String?
+    @State private var confirmar = false
+    @State private var fallo = false
 
     var body: some View {
-        Button("Modo demostración") { pedirDemo = true }
+        Button("Modo demostración") { confirmar = true }
             .font(.caption)
             .foregroundStyle(.tertiary)
             .padding(.bottom, 12)
             .efectoPuntero()
-            .alert("Modo demostración", isPresented: $pedirDemo) {
-                TextField("Código", text: $codigoDemo)
-                Button("Entrar") { Task { await entrarDemo() } }
-                Button("Cancelar", role: .cancel) { codigoDemo = "" }
+            .alert("Modo demostración", isPresented: $confirmar) {
+                Button("Ver ejemplos") { Task { await entrar() } }
+                Button("Cancelar", role: .cancel) {}
             } message: {
-                Text(errorDemo ?? "Escribe el código. Los ejemplos se quedan en memoria y no tocan tus datos ni iCloud.")
+                Text("Son datos inventados para conocer la app. Nada de lo que captures aquí se guarda, y tu negocio no se toca.")
             }
-            .alert("Código incorrecto", isPresented: Binding(
-                get: { errorDemo != nil },
-                set: { if !$0 { errorDemo = nil } }
-            )) {
-                Button("Aceptar") { errorDemo = nil }
-            } message: {
-                Text(errorDemo ?? "")
+            .alert("No se pudo abrir la demostración", isPresented: $fallo) {
+                Button("Aceptar") {}
             }
     }
 
-    /// Abre el contenedor en memoria si el código coincide.
-    private func entrarDemo() async {
-        let escrito = codigoDemo.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard escrito.caseInsensitiveCompare(AccesoDemo.codigo) == .orderedSame else {
-            errorDemo = "Ese código no abre la demostración."
-            codigoDemo = ""
-            return
-        }
-        if await PersistenceController.shared.entrarEnDemostracion() {
-            alEntrar()
-        } else {
-            errorDemo = "No se pudo abrir la demostración."
-        }
+    private func entrar() async {
+        if await PersistenceController.shared.entrarEnDemostracion() { alEntrar() } else { fallo = true }
     }
 }
 
@@ -150,10 +142,40 @@ struct TecladoPIN: View {
     @State private var pin = ""
     @State private var error = false
     @State private var espera = 0
+    @State private var pinNuevo = false
+    @State private var motivoRecuperar: String?
+    @State private var pedirCodigo = false
+    @State private var codigo = ""
     @FocusState private var enfocado: Bool
     private let reloj = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    var body: some View {
+    @ViewBuilder
+    private var contenido: some View {
+        if PIN.falta(usuario) { crearPIN } else { teclado }
+    }
+
+    /// Perfil sin PIN: nuevo, de una versión vieja o restablecido por otra persona.
+    private var crearPIN: some View {
+        VStack(spacing: 18) {
+            AvatarUsuario(usuario: usuario, tam: 96)
+            Text(usuario.nombre ?? "").font(.title.bold())
+            Text("Este perfil todavía no tiene PIN. Confirma que este equipo es tuyo y crea el tuyo.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("Crear mi PIN") { Task { await recuperar() } }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            if let motivoRecuperar {
+                Text(motivoRecuperar).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+            }
+            if let alCambiar {
+                Button("No soy \(usuario.nombre ?? ""), cambiar de usuario", action: alCambiar)
+                    .buttonStyle(.borderless)
+            }
+        }
+        .padding(30)
+        .frame(maxWidth: 420)
+    }
+
+    private var teclado: some View {
         VStack(spacing: 18) {
             AvatarUsuario(usuario: usuario, tam: 96)
             Text(usuario.nombre ?? "").font(.title.bold())
@@ -195,12 +217,25 @@ struct TecladoPIN: View {
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
 
+            Button("Olvidé mi PIN") { Task { await recuperar() } }
+                .buttonStyle(.borderless)
+            if let motivoRecuperar {
+                Text(motivoRecuperar).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+            }
             if let alCambiar {
                 Button("No soy \(usuario.nombre ?? ""), cambiar de usuario", action: alCambiar)
                     .buttonStyle(.borderless)
             }
         }
         .padding(30)
+    }
+
+    var body: some View {
+        // En un teléfono chico, o con letra grande, se puede deslizar y nada queda encimado.
+        ViewThatFits(in: .vertical) {
+            contenido
+            ScrollView { contenido.frame(maxWidth: .infinity) }
+        }
         .focusable()
         .focused($enfocado)
         .focusEffectDisabled()
@@ -212,20 +247,75 @@ struct TecladoPIN: View {
             if !pin.isEmpty { pin.removeLast() }
             return .handled
         }
+        .onChange(of: pedirCodigo) { _, abierta in enfocado = !abierta }
         .onAppear { enfocado = true; espera = PIN.bloqueadoPor(usuario) }
         // Si ya entró antes con PIN y tiene Face ID activado, se pide la cara de una vez.
         .task(id: usuario.objectID) {
+            if Sesion.shared.bloqueoAMano { Sesion.shared.bloqueoAMano = false; return }
             if Biometria.debeUsar(usuario) { await probarBiometria() }
+        }
+        .alert("Código de recuperación", isPresented: $pedirCodigo) {
+            TextField("Código", text: $codigo)
+            Button("Continuar", action: revisarCodigo)
+            Button("No tengo el código", action: pedirEspera)
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("\(usuario.nombre ?? "") es admin. Escribe el código que se anotó al proteger los respaldos.")
+        }
+        .sheet(isPresented: $pinNuevo) {
+            PINNuevoView(usuario: usuario) {
+                PIN.retirarSolicitud(usuario)
+                PIN.limpiarFallos(usuario)
+                Biometria.marcarPIN(usuario)
+                alAcertar()
+            }
         }
         .onReceive(reloj) { _ in if espera > 0 { espera = PIN.bloqueadoPor(usuario) } }
     }
 
     private var puedeBiometria: Bool { Biometria.debeUsar(usuario) }
 
+    /// Quien conoce el código de este equipo puede poner un PIN nuevo. Queda en la bitácora.
+    private func recuperar() async {
+        let r = await Biometria.confirmarDueno()
+        motivoRecuperar = r.motivo
+        guard r.ok else { return }
+        // El admin tiene un paso más, solo si ya existe el código de recuperación.
+        // Si no tiene PIN es porque otro admin lo restableció o se restauró un respaldo: ya se confirmó antes.
+        if usuario.rol == Perfiles.dueno, !PIN.falta(usuario), CofreRespaldo.codigo != nil, !PIN.solicitudLista(usuario) {
+            codigo = ""
+            pedirCodigo = true
+        } else {
+            pinNuevo = true
+        }
+    }
+
+    private func revisarCodigo() {
+        if CofreRespaldo.limpiar(codigo) == CofreRespaldo.codigo {
+            Task { try? await Task.sleep(for: .milliseconds(500)); pinNuevo = true }
+        } else { motivoRecuperar = "Ese no es el código de recuperación." }
+        codigo = ""
+    }
+
+    private func pedirEspera() {
+        PIN.solicitar(usuario)
+        let cuando = (PIN.solicitud(usuario) ?? .now).addingTimeInterval(PIN.esperaDueno)
+        motivoRecuperar = "Podrás poner un PIN nuevo a partir del \(cuando.corta), en este equipo. Si otro admin puede entrar, él lo restablece ahora mismo."
+    }
+
+    /// Entró con su PIN o su cara: si alguien pidió cambiarlo, se le avisa y se cancela.
+    private func entrar() {
+        if PIN.solicitud(usuario) != nil {
+            PIN.retirarSolicitud(usuario)
+            AvisoError.shared.texto = "Alguien pidió recuperar tu PIN en este equipo. La solicitud quedó cancelada. Si no fuiste tú, cambia el código del equipo."
+        }
+        alAcertar()
+    }
+
     private func probarBiometria() async {
         if await Biometria.autenticar(usuario) {
             PIN.limpiarFallos(usuario)
-            alAcertar()
+            entrar()
         }
     }
 
@@ -240,16 +330,14 @@ struct TecladoPIN: View {
     }
 
     private func escribir(_ d: String) {
-        guard espera == 0, pin.count < 4 else { return }
+        guard !PIN.falta(usuario), espera == 0, pin.count < 4 else { return }
         error = false
         pin += d
         guard pin.count == 4 else { return }
         if PIN.verificar(pin, de: usuario) {
             PIN.limpiarFallos(usuario)
             Biometria.marcarPIN(usuario)
-            // 3430 solo sirve para entrar la primera vez.
-            Sesion.shared.debeCambiarPIN = pin == PIN.porDefecto
-            alAcertar()
+            entrar()
         } else {
             PIN.registrarFallo(usuario)
             espera = PIN.bloqueadoPor(usuario)
@@ -271,11 +359,57 @@ struct Sacudida: GeometryEffect {
     }
 }
 
+/// PIN nuevo después de confirmar el código del equipo.
+struct PINNuevoView: View {
+    @ObservedObject var usuario: Usuario
+    let alGuardar: () -> Void
+    @Environment(\.repositorio) private var repo
+    @Environment(\.dismiss) private var dismiss
+    @State private var nuevo = ""
+    @State private var confirmar = ""
+    @State private var error: String?
+
+    private var listo: Bool { PIN.valido(nuevo) && nuevo == confirmar }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("PIN nuevo (4 números)", text: $nuevo)
+                    SecureField("Confirmar PIN nuevo", text: $confirmar)
+                } footer: {
+                    if !confirmar.isEmpty && nuevo != confirmar {
+                        Text("Los PIN no coinciden").foregroundStyle(.red)
+                    } else {
+                        Text("Será el PIN de \(usuario.nombre ?? "este perfil") en todos los equipos.")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("PIN nuevo")
+            .tecladoConListo()
+            .alertaGuardado($error)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Guardar", action: guardar).disabled(!listo) }
+            }
+        }
+        .tamanoMac(380, 260)
+    }
+
+    private func guardar() {
+        PIN.asignar(nuevo, a: usuario)
+        Registro.anotar(repo.contexto, accion: "editó", entidad: "Usuario", referencia: usuario.id,
+                        detalle: "PIN nuevo de \(usuario.nombre ?? "") con el código del equipo", autor: usuario.nombre)
+        if let motivo = repo.errorAlGuardar() { error = motivo; return }
+        dismiss()
+        alGuardar()
+    }
+}
+
 /// Cambiar el PIN propio (pide el actual).
 struct CambiarPINView: View {
     @ObservedObject var usuario: Usuario
-    /// Si es true, no se puede cerrar hasta elegir un PIN distinto del de fábrica.
-    var obligatorio = false
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
@@ -302,11 +436,8 @@ struct CambiarPINView: View {
             .formStyle(.grouped)
             .navigationTitle("Cambiar PIN")
             .tecladoConListo()
-            .interactiveDismissDisabled(obligatorio)
             .toolbar {
-                if !obligatorio {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Guardar", action: guardar).disabled(!listo) }
             }
         }
@@ -316,15 +447,10 @@ struct CambiarPINView: View {
     private func guardar() {
         guard PIN.verificar(actual, de: usuario) else { mensaje = "El PIN actual no es correcto"; return }
         guard PIN.valido(nuevo) else { mensaje = "El PIN debe ser de 4 números"; return }
-        if obligatorio && nuevo == PIN.porDefecto {
-            mensaje = "Elige un PIN distinto del que trae la app."
-            return
-        }
         PIN.asignar(nuevo, a: usuario)
         Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: usuario.id,
                         detalle: "\(usuario.nombre ?? "") cambió su PIN")
-        try? repo.guardar()
-        if obligatorio { Sesion.shared.debeCambiarPIN = false }
+        if let motivo = repo.errorAlGuardar() { mensaje = "No se guardó: \(motivo)"; return }
         dismiss()
     }
 }

@@ -14,6 +14,8 @@ struct AbonoFormView: View {
     /// Monto y forma ya llenados (por ejemplo, los que preparó el asistente).
     var montoInicial: Decimal = 0
     var formaInicial: FormaPago = .efectivo
+    /// Se llama solo si el guardado sí se escribió. Desde otras pantallas queda en nil.
+    var alGuardar: ((NSManagedObject) -> Void)? = nil
 
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
@@ -25,6 +27,8 @@ struct AbonoFormView: View {
     @State private var fecha = Date()
     @State private var notas = ""
     @State private var elegir = false
+    @State private var errorGuardar: String?
+    @State private var guardada = false
     @FocusState private var enfocado: Bool
 
     private var esCobro: Bool { tipo == .cliente }
@@ -83,6 +87,13 @@ struct AbonoFormView: View {
                     TextField("Notas (opcional)", text: $notas).textFieldStyle(.roundedBorder)
                 }
 
+                if let a = abono {
+                    PieDispositivo(creadoPor: a.creadoPor, creadoEn: a.creadoEn,
+                                   creadoEnDispositivo: a.creadoEnDispositivo,
+                                   modificadoPor: a.modificadoPor, modificadoEn: a.modificadoEn,
+                                   modificadoEnDispositivo: a.modificadoEnDispositivo, femenino: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if contacto != nil {
                     HStack(spacing: 10) {
                         Resumen(titulo: esCobro ? "Debía" : "Le debíamos", valor: saldoBase.dinero)
@@ -109,6 +120,7 @@ struct AbonoFormView: View {
             }
             .sheet(isPresented: $elegir) { SelectorContacto(tipo: tipo, seleccion: $contacto) }
             .onAppear(perform: cargar)
+            .alertaGuardado($errorGuardar)
         }
         .formularioCentrado()
         .tamanoMac(460, 470)
@@ -154,8 +166,11 @@ struct AbonoFormView: View {
     }
 
     private func guardar() {
-        guard valido, let c = contacto else { return }
-        if let a = abono {
+        guard !guardada, valido, let c = contacto else { return }
+        let a: Abono
+        if let existente = abono {
+            guard existente.estado != Estado.cancelada else { errorGuardar = "Este abono ya se canceló. Captura uno nuevo."; return }
+            a = existente
             let antes = "\(a.monto.valor.dinero) \(a.formaPago ?? "")"
             a.monto = NSDecimalNumber(decimal: monto)
             a.formaPago = forma.rawValue
@@ -164,10 +179,11 @@ struct AbonoFormView: View {
             a.estado = Estado.editada
             a.modificadoPor = UsuarioActual.nombre
             a.modificadoEn = .now
+            a.marcarEditadoAqui()
             Registro.anotar(ctx, accion: "editó", entidad: "Abono", referencia: a.id,
                             detalle: "Abono de \(c.nombre ?? ""): \(antes) → \(monto.dinero) \(forma.rawValue)")
         } else {
-            let a = repo.nuevoAbono()
+            a = repo.nuevoAbono()
             a.id = UUID()
             a.contacto = c
             a.monto = NSDecimalNumber(decimal: monto)
@@ -178,10 +194,14 @@ struct AbonoFormView: View {
             a.estado = Estado.activa
             a.creadoPor = UsuarioActual.nombre
             a.creadoEn = .now
+            a.marcarCreadoAqui()
             Registro.anotar(ctx, accion: "creó", entidad: "Abono", referencia: a.id,
                             detalle: "\(esCobro ? "Cobro a" : "Pago a") \(c.nombre ?? ""): \(monto.dinero) \(forma.titulo)")
         }
-        try? repo.guardar()
+        if let motivo = repo.errorAlGuardar() { errorGuardar = motivo; return }
+        guardada = true
+        alGuardar?(a)
+        AvisoBreve.shared.mostrar(esCobro ? "✓ Abono guardado" : "✓ Pago guardado")
         dismiss()
     }
 }
@@ -202,18 +222,20 @@ enum Acciones {
         a.estado = Estado.cancelada
         a.modificadoPor = UsuarioActual.nombre
         a.modificadoEn = .now
+        a.marcarEditadoAqui()
         Registro.anotar(ctx, accion: "canceló", entidad: "Abono", referencia: a.id,
                         detalle: "Abono de \(a.monto.valor.dinero) de \(a.contacto?.nombre ?? "")")
-        try? ctx.save()
+        Guardado.intentar(ctx)
     }
 
     static func cancelar(_ g: Gasto, ctx: NSManagedObjectContext) {
         g.estado = Estado.cancelada
         g.modificadoPor = UsuarioActual.nombre
         g.modificadoEn = .now
+        g.marcarEditadoAqui()
         Registro.anotar(ctx, accion: "canceló", entidad: "Gasto", referencia: g.id,
                         detalle: "Gasto \(g.categoria ?? "") \(g.concepto ?? ""): \(g.monto.valor.dinero)")
-        try? ctx.save()
+        Guardado.intentar(ctx)
     }
 }
 
@@ -221,17 +243,5 @@ extension Acciones {
     /// Pagos que se registraron "al momento" junto con una nota (venta o compra).
     static func pagosDeNota(_ contacto: Contacto?, texto: String) -> [Abono] {
         ((contacto?.abonos as? Set<Abono>) ?? []).filter { $0.notas == texto && $0.estado != Estado.cancelada }
-    }
-
-    /// Al cancelar una nota también se cancela el pago que se capturó junto con ella
-    /// (si no, el cliente quedaría con saldo a favor por un dinero que se le regresó).
-    static func cancelarPagos(de contacto: Contacto?, texto: String, ctx: NSManagedObjectContext) {
-        for a in pagosDeNota(contacto, texto: texto) {
-            a.estado = Estado.cancelada
-            a.modificadoPor = UsuarioActual.nombre
-            a.modificadoEn = .now
-            Registro.anotar(ctx, accion: "canceló", entidad: "Abono", referencia: a.id,
-                            detalle: "Pago de \(a.monto.valor.dinero) junto con la nota cancelada (\(texto))")
-        }
     }
 }

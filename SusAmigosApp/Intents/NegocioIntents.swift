@@ -11,7 +11,7 @@ import SwiftUI
 
 struct SaldoClienteIntent: AppIntent {
     static var title: LocalizedStringResource = "Saldo de un cliente"
-    static var description = IntentDescription("Dice cuánto te debe un cliente.")
+    static var description = IntentDescription("Dice cuánto te debe un cliente o cuánto le debes a un proveedor.")
     static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static var shortcutTileColor: ShortcutTileColor = .orange
 
@@ -26,26 +26,20 @@ struct SaldoClienteIntent: AppIntent {
                 MontoSnippet(titulo: "Saldo", valor: "—", detalle: aviso)
             }
         }
-        let saldo = await MainActor.run { saldoDe(cliente.id, ctx: ctx) }
-        let texto = fraseSaldo(cliente.nombre, saldo)
+        let (texto, saldo) = await MainActor.run { saldoDe(cliente.id, ctx: ctx) }
         return .result(dialog: IntentDialog(stringLiteral: texto)) {
             MontoSnippet(titulo: cliente.nombre, valor: saldo.dinero, detalle: cliente.tipo)
         }
     }
 
     @MainActor
-    private func saldoDe(_ id: UUID, ctx: NSManagedObjectContext) -> Decimal {
+    private func saldoDe(_ id: UUID, ctx: NSManagedObjectContext) -> (String, Decimal) {
         let solicitud = Contacto.fetchRequest()
         solicitud.predicate = NSPredicate(format: "id == %@", id as CVarArg)
         solicitud.fetchLimit = 1
-        guard let c = (try? ctx.fetch(solicitud))?.first else { return 0 }
-        return c.es(.cliente) ? c.saldoEn(.cliente) : c.saldoComo(.proveedor)
-    }
-
-    private func fraseSaldo(_ nombre: String, _ saldo: Decimal) -> String {
-        if saldo > 0 { return "\(nombre) te debe \(saldo.dinero)" }
-        if saldo < 0 { return "\(nombre) tiene \((-saldo).dinero) a favor" }
-        return "\(nombre) no te debe nada"
+        guard let c = (try? ctx.fetch(solicitud))?.first else { return ("No encontré ese contacto.", 0) }
+        // La frase dice quién le debe a quién: cliente, proveedor o ambos.
+        return (Consultas.saldoDe(c), abs(c.saldo))
     }
 }
 
@@ -139,6 +133,9 @@ struct RegistrarGastoIntent: AppIntent {
     @Parameter(title: "Concepto")
     var concepto: String
 
+    @Parameter(title: "Forma de pago", default: .efectivo)
+    var forma: FormaPago
+
     private var cantidad: Decimal { monto.amount }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -151,28 +148,30 @@ struct RegistrarGastoIntent: AppIntent {
             return .result(dialog: "El gasto necesita un monto y un concepto.")
         }
         // No se guarda nada hasta que la persona confirme en el teléfono.
-        try await requestConfirmation(result: .result(dialog: "¿Guardar \(cantidad.dinero) de \(limpio)?"))
-        let ok = await MainActor.run { guardar(cantidad, limpio, ctx) }
+        try await requestConfirmation(dialog: "¿Guardar \(cantidad.dinero) de \(limpio)?")
+        let forma = forma
+        let ok = await MainActor.run { guardar(cantidad, limpio, forma, ctx) }
         return .result(dialog: IntentDialog(stringLiteral: ok ? "Gasto guardado: \(cantidad.dinero)." : "No se pudo guardar el gasto."))
     }
 
     @MainActor
-    private func guardar(_ monto: Decimal, _ concepto: String, _ ctx: NSManagedObjectContext) -> Bool {
+    private func guardar(_ monto: Decimal, _ concepto: String, _ forma: FormaPago, _ ctx: NSManagedObjectContext) -> Bool {
         let g = Gasto(context: ctx)
         PersistenceController.shared.asignar(g)
         g.id = UUID()
         g.estado = Estado.activa
         g.creadoPor = "Siri"
         g.creadoEn = .now
+        g.marcarCreadoAqui()
         g.categoria = CategoriaGasto.otro.rawValue
         g.concepto = concepto
         g.monto = NSDecimalNumber(decimal: monto)
-        g.formaPago = FormaPago.efectivo.rawValue
+        g.formaPago = forma.rawValue
         g.fecha = .now
         Registro.anotar(ctx, accion: "creó", entidad: "Gasto", referencia: g.id,
                         detalle: "Siri · \(concepto): \(monto.dinero)", autor: "Siri")
         do {
-            try ctx.save()
+            try Guardado.guardar(ctx)
             return true
         } catch {
             return false
@@ -240,6 +239,19 @@ extension Seccion: AppEnum {
     }
 }
 
+extension FormaPago: AppEnum {
+    nonisolated static var typeDisplayRepresentation: TypeDisplayRepresentation { "Forma de pago" }
+    nonisolated static var caseDisplayRepresentations: [FormaPago: DisplayRepresentation] {
+        [
+            .efectivo: "Efectivo",
+            .tarjeta: "Tarjeta",
+            .transferencia: "Transferencia",
+            .cheque: "Cheque",
+            .otro: "Otro"
+        ]
+    }
+}
+
 /// Tarjeta corta que Siri muestra junto al diálogo.
 struct MontoSnippet: View {
     let titulo: String
@@ -265,10 +277,11 @@ private func puertaCerrada() async -> Bool {
     return p.enDemo || PersistenceController.decision == .pendiente
 }
 
-private func mensajePuerta(_ resultado: PuertaIntent.Resultado) -> String {
+nonisolated private func mensajePuerta(_ resultado: PuertaIntent.Resultado) -> String {
     switch resultado {
     case .configurar: PuertaIntent.configurar
     case .espera: PuertaIntent.espera
+    case .apagado: PuertaIntent.apagado
     case .listo: PuertaIntent.configurar
     }
 }

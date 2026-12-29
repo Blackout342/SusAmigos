@@ -151,6 +151,7 @@ struct DashboardView: View {
             .fondoApp()
             .navigationTitle("Inicio")
             .tituloCompacto()
+            .botonAyuda("inicio")
             #if os(macOS)
             .toolbar {
                 Button { nuevaVenta = true } label: { Label("Nueva venta", systemImage: "plus") }
@@ -158,6 +159,13 @@ struct DashboardView: View {
             }
             #endif
             .sheet(isPresented: $nuevaVenta) { VentaFormView(venta: nil) }
+            .alCambiarDia { _ in
+                let activa = NSPredicate(format: "estado != 'cancelada'")
+                func con(_ p: NSPredicate) -> NSPredicate { NSCompoundPredicate(andPredicateWithSubpredicates: [activa, p]) }
+                ventas.nsPredicate = con(Rango.meses(.now, anteriores: 1))
+                abonos.nsPredicate = con(Rango.dia(.now))
+                gastos.nsPredicate = con(Rango.meses(.now))
+            }
             .sheet(isPresented: $nuevoCobro) { AbonoFormView(tipo: .cliente) }
             .sheet(isPresented: $nuevaCompra) { CompraFormView(compra: nil) }
             .sheet(isPresented: $nuevoGasto) { GastoFormView(gasto: nil) }

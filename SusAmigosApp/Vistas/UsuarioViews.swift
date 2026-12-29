@@ -54,6 +54,11 @@ struct PerfilFormView: View {
     @State private var pin = ""
     @State private var pin2 = ""
     @State private var confirmarReset = false
+    @State private var errorGuardar: String?
+    @State private var esDueno = false
+
+    private var administro: Bool { Perfiles.administra(ctx: ctx) }
+    private var yo: Usuario? { Perfiles.actual(ctx: ctx) }
 
     private var limpio: String { nombre.trimmingCharacters(in: .whitespaces) }
     private var pinOK: Bool { usuario != nil || (PIN.valido(pin) && pin == pin2) }
@@ -85,8 +90,15 @@ struct PerfilFormView: View {
                 }
                 Section("Datos") {
                     TextField("Nombre *", text: $nombre)
-                    TextField("Puesto (ej. Dueño, Cajera, Repartidor)", text: $puesto)
+                    TextField("Puesto (ej. Encargado, Cajera, Repartidor)", text: $puesto)
                     TextField("Teléfono", text: $telefono)
+                }
+                if administro, !Perfiles.todos(ctx: ctx).isEmpty {
+                    Section {
+                        Toggle(isOn: $esDueno) { Label("Es admin", systemImage: "crown.fill") }
+                    } footer: {
+                        Text("El admin agrega personas, restablece PIN, hace y restaura respaldos y cambia los datos del negocio. Los demás capturan y consultan. Conviene que haya dos, por si uno olvida su PIN.")
+                    }
                 }
                 if usuario == nil {
                     Section {
@@ -98,29 +110,23 @@ struct PerfilFormView: View {
                         if !pin2.isEmpty && pin != pin2 { Text("Los PIN no coinciden").foregroundStyle(.red) }
                         else { Text("Se pide cada vez que se abre la app o se bloquea.") }
                     }
-                } else if let u = usuario, Perfiles.idActual != u.id {
+                } else if administro, let u = usuario, Perfiles.idActual != u.id {
                     Section {
-                        Button("Restablecer su PIN a \(PIN.porDefecto)") { confirmarReset = true }
+                        Button("Restablecer su PIN") { confirmarReset = true }
                     } footer: {
-                        Text("Para cuando se le olvida. Queda registrado en la bitácora; pídele que lo cambie al entrar.")
+                        Text("Para cuando se le olvida. El PIN actual deja de servir y al entrar crea uno nuevo. Queda registrado en la bitácora.")
                     }
                     .confirmationDialog("¿Restablecer el PIN de \(u.nombre ?? "")?", isPresented: $confirmarReset) {
-                        Button("Restablecer a \(PIN.porDefecto)", role: .destructive) {
-                            PIN.asignar(PIN.porDefecto, a: u)
-                            Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: u.id,
-                                            detalle: "Restableció el PIN de \(u.nombre ?? "")")
-                            try? repo.guardar()
+                        Button("Restablecer", role: .destructive) {
+                            do { try Perfiles.restablecerPIN(u, por: yo, ctx: ctx) } catch { errorGuardar = error.localizedDescription }
                         }
                     }
                 }
-                if let u = usuario, Perfiles.idActual != u.id {
+                if administro, let u = usuario, Perfiles.idActual != u.id {
                     Section {
                         Button("Desactivar perfil", role: .destructive) {
-                            u.activo = false
-                            Registro.anotar(ctx, accion: "canceló", entidad: "Usuario", referencia: u.id,
-                                            detalle: "Desactivó el perfil de \(u.nombre ?? "")")
-                            try? repo.guardar()
-                            dismiss()
+                            do { try Perfiles.desactivar(u, por: yo, ctx: ctx); dismiss() }
+                            catch { errorGuardar = error.localizedDescription }
                         }
                     } footer: {
                         Text("Ya no aparece para elegir. Su historial se conserva.")
@@ -140,7 +146,9 @@ struct PerfilFormView: View {
                 guard let u = usuario else { return }
                 nombre = u.nombre ?? ""; puesto = u.puesto ?? ""; telefono = u.telefono ?? ""
                 color = u.color ?? "blue"; foto = u.foto
+                esDueno = u.rol == Perfiles.dueno
             }
+            .alertaGuardado($errorGuardar)
             .onChange(of: fotoItem) { _, item in
                 Task {
                     if let data = try? await item?.loadTransferable(type: Data.self) {
@@ -159,6 +167,9 @@ struct PerfilFormView: View {
 
     private func guardar() {
         let u: Usuario
+        // El primer perfil del negocio es el del admin. En un equipo invitado, no.
+        let primero = Perfiles.todos(ctx: ctx).isEmpty && !PersistenceController.shared.esInvitado
+        let quien = yo
         if let existente = usuario {
             u = existente
             if existente.nombre != limpio {
@@ -168,6 +179,7 @@ struct PerfilFormView: View {
         } else {
             u = Perfiles.crear(nombre: limpio, ctx: ctx)
             PIN.asignar(pin, a: u)
+            if primero { u.rol = Perfiles.dueno }
             Registro.anotar(ctx, accion: "creó", entidad: "Usuario", referencia: u.id, detalle: "Perfil de \(limpio)")
         }
         u.nombre = limpio
@@ -175,7 +187,11 @@ struct PerfilFormView: View {
         u.telefono = telefono
         u.color = color
         u.foto = foto
-        try? repo.guardar()
+        if let motivo = repo.errorAlGuardar() { errorGuardar = motivo; return }
+        if administro, !primero, !(usuario == nil && !esDueno) {
+            do { try Perfiles.hacerDueno(u, esDueno, por: quien, ctx: ctx) }
+            catch { errorGuardar = error.localizedDescription; esDueno = u.rol == Perfiles.dueno; return }
+        }
         if Perfiles.idActual == u.id { Perfiles.usar(u) }
         alGuardar(u)
         dismiss()
@@ -195,6 +211,49 @@ struct NegocioCompartible: Transferable {
             let contenedor = CKContainer(identifier: PersistenceController.containerID)
             return .prepareShare(container: contenedor, allowedSharingOptions: .standard) {
                 try await PersistenceController.shared.compartirEmpresa()
+            }
+        }
+    }
+}
+
+/// Pantalla que solo abre el admin. A los demás les dice a quién pedírselo.
+struct SoloDueno<Contenido: View>: View {
+    @Environment(\.repositorio) private var repo
+    @ViewBuilder let contenido: () -> Contenido
+
+    var body: some View {
+        if Perfiles.administra(ctx: repo.contexto) {
+            contenido()
+        } else {
+            let nombres = Perfiles.duenos(ctx: repo.contexto).compactMap(\.nombre).joined(separator: " o ")
+            ContentUnavailableView("Solo para el admin", systemImage: "crown",
+                                   description: Text("Pídeselo a \(nombres)."))
+        }
+    }
+}
+
+/// Un negocio con varios perfiles y sin admin: alguien tiene que decir que lo es.
+struct ElegirDueno: View {
+    @Environment(\.repositorio) private var repo
+    @FetchRequest(sortDescriptors: [], predicate: NSPredicate(format: "activo == YES AND rol == 'dueno'"))
+    private var duenos: FetchedResults<Usuario>
+    @State private var motivo: String?
+
+    var body: some View {
+        if duenos.isEmpty, !PersistenceController.shared.enDemo, let yo = Perfiles.actual(ctx: repo.contexto) {
+            Section {
+                Label("Falta elegir al admin", systemImage: "crown.fill").font(.headline).foregroundStyle(.orange)
+                Button("Soy el admin (\(yo.nombre ?? ""))") {
+                    Task {
+                        let r = await Biometria.confirmarDueno(para: "Quedar como admin del negocio")
+                        motivo = r.motivo
+                        guard r.ok else { return }
+                        do { try Perfiles.hacerDueno(yo, true, por: yo, ctx: repo.contexto) } catch { motivo = error.localizedDescription }
+                    }
+                }
+                if let motivo { Text(motivo).font(.caption).foregroundStyle(.red) }
+            } footer: {
+                Text("Mientras no haya uno, cualquiera puede administrar. Si no eres tú, pide que entre con su perfil y lo toque.")
             }
         }
     }

@@ -19,6 +19,10 @@ enum Registro {
         b.entidad = entidad
         b.referenciaID = referencia
         b.folio = folio
-        b.detalle = detalle
+        // Siempre el equipo donde se anotó. Si vino de un atajo, el texto lo dice.
+        var texto = detalle
+        if autor == "Siri", !texto.contains("vía Siri") { texto += " · vía Siri" }
+        b.detalle = texto
+        b.dispositivo = Dispositivo.etiqueta
     }
 }

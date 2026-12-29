@@ -34,7 +34,7 @@ struct UsuariosNubeView: View {
         Form {
             if !PersistenceController.usarICloud {
                 Section {
-                    Text("iCloud desactivado en esta versión de desarrollo")
+                    Text("iCloud está apagado en esta versión")
                         .foregroundStyle(.secondary)
                     Button {
                         Task { await invitar() }
@@ -160,7 +160,9 @@ struct ControlCompartirIOS: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinador { Coordinador() }
 
     final class Coordinador: NSObject, UICloudSharingControllerDelegate {
-        func cloudSharingController(_ csc: UICloudSharingController, failedToSaveShareWithError error: Error) {}
+        func cloudSharingController(_ csc: UICloudSharingController, failedToSaveShareWithError error: Error) {
+            AvisoError.shared.texto = Sincronizacion.mensaje(error)
+        }
 
         func itemTitle(for csc: UICloudSharingController) -> String? {
             PersistenceController.shared.nombreVisible

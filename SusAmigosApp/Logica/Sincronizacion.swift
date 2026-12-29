@@ -12,6 +12,7 @@
 //
 
 import Foundation
+import CloudKit
 import CoreData
 import Network
 import Observation
@@ -53,6 +54,19 @@ final class Sincronizacion {
         ultimaSubida = t > 0 ? Date(timeIntervalSince1970: t) : nil
     }
 
+    /// Errores de iCloud en palabras de todos los días.
+    static func mensaje(_ error: Error) -> String {
+        switch (error as? CKError)?.code {
+        case .quotaExceeded: "El iCloud del dueño está lleno. Libera espacio o compra más; mientras, todo queda en este equipo."
+        case .notAuthenticated: "Inicia sesión en iCloud en los Ajustes del equipo."
+        case .networkUnavailable, .networkFailure: "Sin internet. Se sube solo cuando vuelva."
+        case .serviceUnavailable, .requestRateLimited, .zoneBusy: "iCloud está ocupado. Se vuelve a intentar solo."
+        case .permissionFailure, .participantMayNeedVerification: "Este Apple ID no tiene permiso. Pide al dueño que te invite otra vez."
+        case .partialFailure: "Algunos cambios siguen pendientes de subir. Se vuelve a intentar solo."
+        default: error.localizedDescription
+        }
+    }
+
     /// Se llama una vez al abrir la app.
     func iniciar() {
         guard observadores.isEmpty else { return }
@@ -84,7 +98,7 @@ final class Sincronizacion {
                         UserDefaults.standard.set(ev.endDate?.timeIntervalSince1970, forKey: Self.claveSubida)
                         self.ultimoError = nil
                     } else if let e = ev.error {
-                        self.ultimoError = e.localizedDescription
+                        self.ultimoError = Self.mensaje(e)
                     }
                     self.recalcular()
                 }
@@ -102,11 +116,17 @@ final class Sincronizacion {
         guard PersistenceController.usarICloud, !PersistenceController.shared.modoLocal, !PersistenceController.shared.enDemo else { pendientes = 0; return }
         let ctx = PersistenceController.shared.container.viewContext
         let desde = (ultimaSubida ?? .distantPast) as NSDate
+        let equipo = Dispositivo.etiqueta
         var n = 0
         for entidad in ["Venta", "Compra", "Abono", "Gasto", "Contacto"] {
             let r = NSFetchRequest<NSManagedObject>(entityName: entidad)
-            r.predicate = NSPredicate(format: "creadoEn > %@ OR modificadoEn > %@", desde, desde)
-            if entidad == "Contacto" { r.predicate = NSPredicate(format: "creadoEn > %@", desde) }
+            // Solo lo de este equipo: lo que llegó de otros ya está en iCloud.
+            r.predicate = NSPredicate(
+                format: "(creadoEn > %@ AND creadoEnDispositivo == %@) OR (modificadoEn > %@ AND modificadoEnDispositivo == %@)",
+                desde, equipo, desde, equipo)
+            if entidad == "Contacto" {
+                r.predicate = NSPredicate(format: "creadoEn > %@ AND creadoPor == %@", desde, UsuarioActual.nombre)
+            }
             n += (try? ctx.count(for: r)) ?? 0
         }
         pendientes = n

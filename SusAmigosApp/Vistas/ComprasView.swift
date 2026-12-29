@@ -62,6 +62,7 @@ struct ComprasView: View {
             .fondoApp()
             .navigationTitle("Compras")
             .tituloCompacto()
+            .botonAyuda("compras")
             .navigationDestination(for: Compra.self) { CompraDetalleView(compra: $0) }
             .toolbar {
                 ToolbarItem(placement: .selectorFecha) { SelectorDia(dia: $dia) }
@@ -71,6 +72,7 @@ struct ComprasView: View {
                 }
             }
             .sheet(isPresented: $nueva) { CompraFormView(compra: nil) }
+            .siguiendoHoy($dia)
             .onChange(of: dia) { _, d in compras.nsPredicate = Rango.dia(d) }
             .onChange(of: nav.abrirNuevaCompra) { _, abrir in
                 guard abrir else { return }
@@ -99,16 +101,25 @@ struct CompraDetalleView: View {
     @State private var editar = false
     @State private var confirmar = false
 
-    private var lineas: [Linea] { ((compra.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden } }
+    private var lineas: [Linea] { compra.lineasArray.sorted { $0.orden < $1.orden } }
 
     var body: some View {
         List {
             Section {
                 LabeledContent("Proveedor", value: compra.proveedor?.nombre ?? "—")
                 LabeledContent("Fecha", value: compra.fecha?.corta ?? "—")
-                LabeledContent("Estado") { EstadoEtiqueta(estado: compra.estado) }
+                LabeledContent("Estado") {
+                    if compra.estado == Estado.cancelada { EstadoEtiqueta(estado: compra.estado) }
+                    else { MarcaCobro(cobro: CobroNota.de(pagado: PagosNota.suma(PagosNota.activos(compra)), total: compra.total.valor)) }
+                }
                 LabeledContent("Total") { Text(compra.total.valor.dinero).font(.title3.bold()) }
+                if let n = compra.notas, !n.isEmpty { LabeledContent("Comentarios", value: n) }
+                PieDispositivo(creadoPor: compra.creadoPor, creadoEn: compra.creadoEn,
+                               creadoEnDispositivo: compra.creadoEnDispositivo,
+                               modificadoPor: compra.modificadoPor, modificadoEn: compra.modificadoEn,
+                               modificadoEnDispositivo: compra.modificadoEnDispositivo)
             }
+            SeccionPagos(pagos: PagosNota.activos(compra), total: compra.total.valor, cancelada: compra.estado == Estado.cancelada)
             Section("Renglones") {
                 ForEach(lineas) { l in
                     HStack { Text(l.borrador.descripcion); Spacer(); Text(l.importe.valor.dinero).monospacedDigit() }
@@ -131,13 +142,8 @@ struct CompraDetalleView: View {
         .sheet(isPresented: $editar) { CompraFormView(compra: compra) }
         .confirmationDialog("¿Cancelar la compra \(compra.folioTexto)?", isPresented: $confirmar) {
             Button("Cancelar compra", role: .destructive) {
-                compra.estado = Estado.cancelada
-                compra.modificadoPor = UsuarioActual.nombre
-                compra.modificadoEn = .now
-                Registro.anotar(ctx, accion: "canceló", entidad: "Compra", referencia: compra.id, folio: compra.folio,
-                                detalle: "Compra de \(compra.total.valor.dinero) a \(compra.proveedor?.nombre ?? "")")
-                Acciones.cancelarPagos(de: compra.proveedor, texto: "Pago en compra folio \(compra.folioTexto)", ctx: ctx)
-                try? repo.guardar()
+                do { try OperacionesNota.cancelar(compra: compra, repo: repo) }
+                catch { AvisoError.shared.texto = error.localizedDescription }
             }
         }
     }

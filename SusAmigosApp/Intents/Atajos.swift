@@ -43,5 +43,27 @@ struct AtajosSusAmigos: AppShortcutsProvider {
             shortTitle: "Abrir sección",
             systemImageName: "square.grid.2x2"
         )
+        AppShortcut(
+            intent: AbrirManualIntent(),
+            phrases: ["Abre el manual en \(.applicationName)"],
+            shortTitle: "Abrir manual",
+            systemImageName: "book"
+        )
+    }
+}
+
+/// Abre el manual sin leer datos del negocio, también desde la pantalla del PIN.
+struct AbrirManualIntent: AppIntent {
+    static var title: LocalizedStringResource = "Abrir manual de Sus Amigos"
+    static var description = IntentDescription("Abre el manual de uso.")
+    static var openAppWhenRun = true
+    static var shortcutTileColor: ShortcutTileColor = .blue
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        await MainActor.run {
+            Navegacion.shared.temaManual = nil
+            Navegacion.shared.abrirManual = true
+        }
+        return .result(dialog: "Abriendo el manual.")
     }
 }

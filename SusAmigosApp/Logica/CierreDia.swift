@@ -22,6 +22,11 @@ struct ResumenCierre {
     var canceladas = 0
     var kilosVendidos: Decimal = 0
     var cuartosSalieron = 0
+    /// Lo que se fió ese día: el total de sus notas menos lo que pagaron ese mismo día.
+    /// No cambia después: ni un abono a deudas viejas ni un pago de otro día lo mueven.
+    var aCredito: Decimal = 0
+    /// Lo que pagaron al momento las notas de ese día.
+    var pagadoAlMomento: Decimal = 0
     var cobradoEfectivo: Decimal = 0
     var cobradoOtros: Decimal = 0
     var comprado: Decimal = 0
@@ -30,13 +35,16 @@ struct ResumenCierre {
     var gastosEfectivo: Decimal = 0
     var gastosTotal: Decimal = 0
     var fondo: Decimal = 0
+    /// Entradas y salidas con cada forma de pago.
+    var porForma: [DineroForma] = []
     var existencia = 0
     /// Clientes a los que se les vendió hoy y que quedaron con saldo.
     var debiendo: [(nombre: String, hoy: Decimal, saldo: Decimal)] = []
 
     var cobrado: Decimal { cobradoEfectivo + cobradoOtros }
+    /// Cobros de ese día que no son de sus notas: deudas anteriores o a cuenta.
+    var cobradoDeAntes: Decimal { cobrado - pagadoAlMomento }
     var deberiaHaber: Decimal { fondo + cobradoEfectivo - pagadoEfectivo - gastosEfectivo }
-    var aCredito: Decimal { max(vendido - cobrado, 0) }
 }
 
 enum CierreDia {
@@ -68,6 +76,10 @@ enum CierreDia {
             if v.estado == Estado.cancelada { r.canceladas += 1; continue }
             r.notas += 1
             r.vendido += v.total.valor
+            var pagado: Decimal = 0
+            for a in (v.pagos as? Set<Abono>) ?? [] where a.estado != Estado.cancelada && cal.isDate(a.fecha ?? .distantPast, inSameDayAs: dia) { pagado += a.monto.valor }
+            r.pagadoAlMomento += pagado
+            r.aCredito += max(v.total.valor - pagado, 0)
             r.kilosVendidos += v.lineasArray.kilosTotal
             r.cuartosSalieron += v.lineasArray.cuartosRes
             if let c = v.cliente {
@@ -89,7 +101,8 @@ enum CierreDia {
 
         let ra = Abono.fetchRequest()
         ra.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [rango, activa])
-        for a in (try? ctx.fetch(ra)) ?? [] {
+        let abonosDia = (try? ctx.fetch(ra)) ?? []
+        for a in abonosDia {
             let efectivo = (a.formaPago ?? "efectivo") == "efectivo"
             if a.direccion == "pago" {
                 if efectivo { r.pagadoEfectivo += a.monto.valor }
@@ -100,16 +113,49 @@ enum CierreDia {
             }
         }
 
+        let gastos = sumarGastos(dia, ctx: ctx)
+        r.gastosTotal = gastos.total
+        r.gastosEfectivo = gastos.efectivo
+
         let rg = Gasto.fetchRequest()
         rg.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [rango, activa])
-        for g in (try? ctx.fetch(rg)) ?? [] {
-            r.gastosTotal += g.monto.valor
-            if (g.formaPago ?? "efectivo") == "efectivo" { r.gastosEfectivo += g.monto.valor }
-        }
+        r.porForma = Caja.porForma(abonos: abonosDia, gastos: (try? ctx.fetch(rg)) ?? [])
 
-        r.fondo = CajaView.fondoGuardado(dia)
+        r.fondo = Caja.fondo(dia, ctx: ctx)
         r.existencia = Calculos.existenciaCuartos(ctx: ctx)
         return r
+    }
+
+    /// Gastos no cancelados de un día. GastosView muestra este mismo número.
+    static func totalGastos(_ dia: Date, ctx: NSManagedObjectContext) -> Decimal {
+        sumarGastos(dia, ctx: ctx).total
+    }
+
+    /// Gastos no cancelados entre dos fechas. `fin` no se incluye.
+    static func totalGastos(desde inicio: Date, hasta fin: Date, ctx: NSManagedObjectContext) -> Decimal {
+        sumarGastos(desde: inicio, hasta: fin, ctx: ctx).total
+    }
+
+    /// Una sola lectura: el total y la parte pagada en efectivo.
+    private static func sumarGastos(_ dia: Date, ctx: NSManagedObjectContext) -> (total: Decimal, efectivo: Decimal) {
+        let cal = Calendar.current
+        let inicio = cal.startOfDay(for: dia)
+        let fin = cal.date(byAdding: .day, value: 1, to: inicio) ?? inicio
+        return sumarGastos(desde: inicio, hasta: fin, ctx: ctx)
+    }
+
+    private static func sumarGastos(desde inicio: Date, hasta fin: Date, ctx: NSManagedObjectContext) -> (total: Decimal, efectivo: Decimal) {
+        let rango = NSPredicate(format: "fecha >= %@ AND fecha < %@", inicio as NSDate, fin as NSDate)
+        let activa = NSPredicate(format: "estado != %@", Estado.cancelada)
+        let pedido = Gasto.fetchRequest()
+        pedido.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [rango, activa])
+        var total: Decimal = 0
+        var efectivo: Decimal = 0
+        for g in (try? ctx.fetch(pedido)) ?? [] {
+            total += g.monto.valor
+            if (g.formaPago ?? "efectivo") == "efectivo" { efectivo += g.monto.valor }
+        }
+        return (total, efectivo)
     }
 
     /// Texto corto para la notificación.
@@ -144,8 +190,10 @@ enum CierreDia {
             FilaReporte(celdas: ["VENTAS", ""], estilo: .seccion),
             FilaReporte(celdas: ["Vendido", r.vendido.dinero]),
             FilaReporte(celdas: ["Cobrado en efectivo", r.cobradoEfectivo.dinero]),
-            FilaReporte(celdas: ["Cobrado transferencia/cheque", r.cobradoOtros.dinero]),
-            FilaReporte(celdas: ["Quedó a crédito", r.aCredito.dinero]),
+            FilaReporte(celdas: ["Cobrado con otras formas", r.cobradoOtros.dinero]),
+            FilaReporte(celdas: ["Pagaron al momento", r.pagadoAlMomento.dinero]),
+            FilaReporte(celdas: ["Quedó a crédito ese día", r.aCredito.dinero]),
+            FilaReporte(celdas: ["Cobros de deudas anteriores", r.cobradoDeAntes.dinero]),
             FilaReporte(celdas: ["SALIDAS", ""], estilo: .seccion),
             FilaReporte(celdas: ["Compras", r.comprado.dinero]),
             FilaReporte(celdas: ["Pagado a proveedores (efectivo)", r.pagadoEfectivo.dinero]),
@@ -157,6 +205,14 @@ enum CierreDia {
             FilaReporte(celdas: ["− Gastos en efectivo", r.gastosEfectivo.dinero]),
             FilaReporte(celdas: ["Debería haber", r.deberiaHaber.dinero], estilo: .negrita),
         ]
+        let conMovimiento = r.porForma.filter { !$0.sinMovimiento }
+        if !conMovimiento.isEmpty {
+            rep.filas.append(FilaReporte(celdas: ["POR FORMA DE PAGO", ""], estilo: .seccion))
+            for f in conMovimiento {
+                if f.entro != 0 { rep.filas.append(FilaReporte(celdas: ["\(f.forma.titulo): entró", f.entro.dinero])) }
+                if f.salio != 0 { rep.filas.append(FilaReporte(celdas: ["\(f.forma.titulo): salió", f.salio.dinero])) }
+            }
+        }
         if !r.debiendo.isEmpty {
             rep.filas.append(FilaReporte(celdas: ["QUEDARON DEBIENDO", ""], estilo: .seccion))
             for d in r.debiendo { rep.filas.append(FilaReporte(celdas: [d.nombre, d.saldo.dinero])) }
@@ -191,7 +247,7 @@ enum CierreDia {
                   fecha > .now else { continue }
             let c = UNMutableNotificationContent()
             c.title = "Cierre del día · \(PersistenceController.shared.nombreVisible)"
-            c.body = i == 0 ? textoNotificacion(resumen) : "Toca para ver el resumen del día."
+            c.body = i == 0 && Preferencia.bool(Pref.cifrasEnAviso) ? textoNotificacion(resumen) : "Toca para ver el resumen del día."
             c.sound = .default
             c.userInfo = ["cierre": true]
             let comp = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fecha)

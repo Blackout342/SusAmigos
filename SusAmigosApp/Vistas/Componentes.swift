@@ -3,6 +3,7 @@
 //  Piezas visuales compartidas.
 //
 
+import Combine
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -52,6 +53,9 @@ struct FilaIcono: View {
     let monto: String
     var montoColor: Color = .primary
     var tachado = false
+    /// Ícono chico de la forma de pago, junto al monto.
+    var formaIcono: String? = nil
+    var tieneComentario = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -67,11 +71,93 @@ struct FilaIcono: View {
                 }
             }
             Spacer()
+            if let formaIcono {
+                Image(systemName: formaIcono).font(.caption).foregroundStyle(.secondary)
+            }
+            if tieneComentario {
+                Image(systemName: "text.bubble").font(.caption).foregroundStyle(.secondary)
+            }
             Text(monto).monospacedDigit().fontWeight(.medium)
                 .strikethrough(tachado)
                 .foregroundStyle(tachado ? .secondary : montoColor)
         }
         .padding(.vertical, 1)
+    }
+}
+
+/// Botones grandes de forma de pago. "Otro" pide el comentario.
+struct SelectorFormaPago: View {
+    @Binding var forma: FormaPago
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Forma de pago").font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
+                ForEach(FormaPago.allCases) { f in
+                    let sel = forma == f
+                    Button { forma = f } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: f.icono).font(.title3)
+                            Text(f.titulo).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .foregroundStyle(sel ? .white : .primary)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(sel ? Color.accentColor : Color.secondary.opacity(0.12)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if forma == .otro {
+                Label("Explica en comentarios cómo se pagó", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Total, lo pagado, lo que queda en la nota y el saldo del contacto después de guardar.
+struct ResumenPagoNota: View {
+    let total: Decimal
+    let pago: Decimal
+    let saldoDespues: Decimal
+    var saldoTitulo: String
+    var hayContacto: Bool
+
+    var body: some View {
+        let queda = total - pago
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Total \(total.dinero) · Pagó \(pago.dinero)")
+            Text(queda >= 0
+                 ? "Queda a deber en esta nota \(queda.dinero)"
+                 : "A favor en esta nota \((-queda).dinero)")
+            if hayContacto {
+                Text("\(saldoTitulo) \(saldoDespues.dinero)")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Indicador chico de la lista: verde, naranja o gris.
+struct MarcaCobro: View {
+    let cobro: CobroNota
+    var body: some View {
+        Text(cobro.enLista)
+            .font(.caption2.bold())
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    private var color: Color {
+        switch cobro {
+        case .pagada: .green
+        case .parcial: .orange
+        case .pendiente: .secondary
+        }
     }
 }
 
@@ -416,5 +502,106 @@ struct ResumenDia: View {
                 .fill(color).frame(width: 5)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+/// Aviso corto arriba de la app. Dura 2 segundos y se puede llamar desde cualquier formulario.
+@Observable
+final class AvisoBreve {
+    static let shared = AvisoBreve()
+    var texto: String?
+    private var generacion = 0
+
+    func mostrar(_ texto: String) {
+        generacion += 1
+        let actual = generacion
+        withAnimation(.spring(duration: 0.35)) { self.texto = texto }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard actual == generacion else { return }
+            withAnimation(.easeOut(duration: 0.2)) { self.texto = nil }
+        }
+    }
+}
+
+/// Cápsula verde. Va encima de la pantalla, fuera del chat y de las listas.
+struct BannerAviso: View {
+    @State private var aviso = AvisoBreve.shared
+
+    var body: some View {
+        VStack {
+            if let texto = aviso.texto {
+                Text(texto)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.green.opacity(0.16), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.green.opacity(0.45)))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.35), value: aviso.texto)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Cancelar un abono o un gasto mueve dinero: se pregunta antes, igual que en ventas y compras.
+struct CancelacionPendiente {
+    let titulo: String
+    let detalle: String
+    let accion: () -> Void
+
+    static func abono(_ a: Abono, _ accion: @escaping () -> Void) -> CancelacionPendiente {
+        let pago = a.direccion == "pago"
+        return CancelacionPendiente(titulo: pago ? "¿Cancelar el pago?" : "¿Cancelar el abono?",
+                                    detalle: "\(a.contacto?.nombre ?? "Sin nombre") · \(a.monto.valor.dinero). La deuda vuelve a subir por esa cantidad.",
+                                    accion: accion)
+    }
+    static func gasto(_ g: Gasto, _ accion: @escaping () -> Void) -> CancelacionPendiente {
+        let nombre = g.concepto?.isEmpty == false ? g.concepto ?? "" : CategoriaGasto(rawValue: g.categoria ?? "")?.titulo ?? "Gasto"
+        return CancelacionPendiente(titulo: "¿Cancelar el gasto?", detalle: "\(nombre) · \(g.monto.valor.dinero). Deja de sumar en el día.", accion: accion)
+    }
+}
+
+extension View {
+    func confirmaCancelacion(_ pendiente: Binding<CancelacionPendiente?>) -> some View {
+        alert(pendiente.wrappedValue?.titulo ?? "",
+              isPresented: Binding(get: { pendiente.wrappedValue != nil }, set: { if !$0 { pendiente.wrappedValue = nil } }),
+              presenting: pendiente.wrappedValue) { p in
+            Button("Sí, cancelar", role: .destructive) { p.accion() }
+            Button("No", role: .cancel) {}
+        } message: { p in Text(p.detalle) }
+    }
+}
+
+/// Avisa cuando cambia el día con la app abierta, o al volver a ella otro día. Recibe el día que era.
+private struct CambioDeDia: ViewModifier {
+    let accion: (Date) -> Void
+    @State private var hoy = Calendar.current.startOfDay(for: .now)
+    @Environment(\.scenePhase) private var fase
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in revisar() }
+            .onChange(of: fase) { _, f in if f == .active { revisar() } }
+    }
+
+    private func revisar() {
+        let ahora = Calendar.current.startOfDay(for: .now)
+        guard ahora != hoy else { return }
+        let antes = hoy
+        hoy = ahora
+        accion(antes)
+    }
+}
+
+extension View {
+    func alCambiarDia(_ accion: @escaping (Date) -> Void) -> some View { modifier(CambioDeDia(accion: accion)) }
+    /// Si se estaba viendo "hoy", se pasa al nuevo hoy. Si se veía otro día, se respeta.
+    func siguiendoHoy(_ dia: Binding<Date>) -> some View {
+        alCambiarDia { antes in if Calendar.current.isDate(dia.wrappedValue, inSameDayAs: antes) { dia.wrappedValue = .now } }
     }
 }

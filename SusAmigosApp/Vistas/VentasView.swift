@@ -13,6 +13,8 @@ struct VentasView: View {
     @Environment(\.horizontalSizeClass) private var clase
     @Bindable private var nav = Navegacion.shared
     @State private var mostrarNueva = false
+    @State private var elegida: Venta.ID?
+    @State private var abierta: Venta?
     @State private var dia = Date()
     @State private var busqueda = ""
     @State private var buscarAbierto = false
@@ -54,7 +56,9 @@ struct VentasView: View {
             .fondoApp()
             .navigationTitle("Ventas")
             .tituloCompacto()
+            .botonAyuda("ventas")
             .navigationDestination(for: Venta.self) { VentaDetalleView(venta: $0) }
+            .navigationDestination(item: $abierta) { VentaDetalleView(venta: $0) }
             .toolbar {
                 ToolbarItem(placement: .selectorFecha) {
                     SelectorDia(dia: $dia).disabled(!busqueda.isEmpty)
@@ -65,6 +69,7 @@ struct VentasView: View {
                 }
             }
             .sheet(isPresented: $mostrarNueva) { VentaFormView(venta: nil) }
+            .siguiendoHoy($dia)
             .onChange(of: dia) { _, _ in actualizarFiltro() }
             .onChange(of: busqueda) { _, _ in actualizarFiltro() }
             .onChange(of: nav.abrirNuevaVenta) { _, abrir in
@@ -91,16 +96,28 @@ struct VentasView: View {
                        total: totalDia.dinero, icono: "cart.fill", color: .blue,
                        datos: datosResumen)
                 .padding(12)
-            Table(visibles) {
-                TableColumn("Fecha") { v in
-                    NavigationLink(value: v) {
-                        Text((v.fecha ?? .distantPast).formatted(date: .abbreviated, time: .shortened))
-                    }
+            Table(visibles, selection: $elegida) {
+                TableColumn("Folio") { v in
+                    NavigationLink(value: v) { Text(v.folioTexto) }
                 }
+                .width(min: 60, ideal: 80, max: 110)
+                TableColumn("Fecha") { Text(($0.fecha ?? .distantPast).formatted(date: .abbreviated, time: .shortened)) }
                 TableColumn("Cliente") { Text($0.cliente?.nombre ?? "—") }
                 TableColumn("Kilos") { Text($0.lineasArray.kilosTotal.kg) }
-                TableColumn("Total") { Text($0.total.valor.dinero) }
-                TableColumn("Saldo") { Text($0.cliente.map { $0.saldo.dinero } ?? "—") }
+                TableColumn("Total") { Text($0.total.valor.dinero).monospacedDigit() }
+                TableColumn("Pagó") { Text($0.estado == Estado.cancelada ? "—" : PagosNota.suma(PagosNota.activos($0)).dinero).monospacedDigit() }
+                TableColumn("Estado") { v in
+                    if v.estado == Estado.cancelada { EstadoEtiqueta(estado: v.estado) }
+                    else { MarcaCobro(cobro: CobroNota.de(pagado: PagosNota.suma(PagosNota.activos(v)), total: v.total.valor)) }
+                }
+            }
+            // Doble clic en cualquier parte del renglón abre la nota.
+            .contextMenu(forSelectionType: Venta.ID.self) { ids in
+                if let v = visibles.first(where: { ids.contains($0.id) }) {
+                    Button("Ver nota \(v.folioTexto)") { abierta = v }
+                }
+            } primaryAction: { ids in
+                abierta = visibles.first { ids.contains($0.id) }
             }
         }
     }
@@ -253,7 +270,7 @@ struct VentaDetalleView: View {
     }
 
     private var lineas: [Linea] {
-        ((venta.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }
+        venta.lineasArray.sorted { $0.orden < $1.orden }
     }
     private var cancelada: Bool { venta.estado == Estado.cancelada }
 
@@ -262,9 +279,16 @@ struct VentaDetalleView: View {
             Section {
                 LabeledContent("Cliente", value: venta.cliente?.nombre ?? "—")
                 LabeledContent("Fecha", value: venta.fecha?.corta ?? "—")
-                LabeledContent("Estado") { EstadoEtiqueta(estado: venta.estado) }
+                LabeledContent("Estado") {
+                    if cancelada { EstadoEtiqueta(estado: venta.estado) }
+                    else { MarcaCobro(cobro: CobroNota.de(pagado: PagosNota.suma(PagosNota.activos(venta)), total: venta.total.valor)) }
+                }
                 LabeledContent("Total") { Text(venta.total.valor.dinero).font(.title3.bold()) }
                 if let n = venta.notas, !n.isEmpty { LabeledContent("Notas", value: n) }
+                PieDispositivo(creadoPor: venta.creadoPor, creadoEn: venta.creadoEn,
+                               creadoEnDispositivo: venta.creadoEnDispositivo,
+                               modificadoPor: venta.modificadoPor, modificadoEn: venta.modificadoEn,
+                               modificadoEnDispositivo: venta.modificadoEnDispositivo)
             }
             Section("Renglones") {
                 ForEach(lineas) { l in
@@ -275,11 +299,13 @@ struct VentaDetalleView: View {
                     }
                 }
             }
+            SeccionPagos(pagos: PagosNota.activos(venta), total: venta.total.valor, cancelada: cancelada)
             Section("Historial") {
                 ForEach(historial) { b in
                     VStack(alignment: .leading) {
                         Text("\(b.usuario ?? "—") \(b.accion ?? "")").bold()
-                        Text(b.fecha?.corta ?? "").font(.caption).foregroundStyle(.secondary)
+                        Text("\(b.fecha?.corta ?? "") · \(Dispositivo.visible(b.dispositivo))")
+                            .font(.caption).foregroundStyle(.secondary)
                         Text(b.detalle ?? "").font(.caption)
                     }
                 }
@@ -306,7 +332,7 @@ struct VentaDetalleView: View {
         .confirmationDialog("¿Cancelar la venta folio \(venta.folioTexto)?", isPresented: $confirmarCancelar) {
             Button("Cancelar venta", role: .destructive, action: cancelar)
         } message: {
-            let pagos = Acciones.pagosDeNota(venta.cliente, texto: "Pago en nota folio \(venta.folioTexto)")
+            let pagos = PagosNota.activos(venta)
             if pagos.isEmpty {
                 Text("No se borra: queda registrada como cancelada y deja de sumar a la deuda del cliente.")
             } else {
@@ -316,13 +342,41 @@ struct VentaDetalleView: View {
     }
 
     private func cancelar() {
-        venta.estado = Estado.cancelada
-        venta.modificadoPor = UsuarioActual.nombre
-        venta.modificadoEn = .now
-        Registro.anotar(ctx, accion: "canceló", entidad: "Venta", referencia: venta.id, folio: venta.folio,
-                        detalle: "Venta de \(venta.total.valor.dinero) a \(venta.cliente?.nombre ?? "")")
-        Acciones.cancelarPagos(de: venta.cliente, texto: "Pago en nota folio \(venta.folioTexto)", ctx: ctx)
-        try? repo.guardar()
+        do { try OperacionesNota.cancelar(venta: venta, repo: repo) }
+        catch { AvisoError.shared.texto = error.localizedDescription }
+    }
+}
+
+/// Pagos hechos dentro de una nota: cuánto, cómo, cuándo y quién lo anotó.
+struct SeccionPagos: View {
+    let pagos: [Abono]
+    let total: Decimal
+    let cancelada: Bool
+
+    var body: some View {
+        if !cancelada {
+            Section("Pagos de esta nota") {
+                if pagos.isEmpty {
+                    Text("Sin pago al momento: quedó a crédito.").foregroundStyle(.secondary)
+                }
+                ForEach(pagos) { a in
+                    let forma = FormaPago.leer(a.formaPago)
+                    HStack {
+                        Label(forma.titulo, systemImage: forma.icono)
+                        Spacer()
+                        VStack(alignment: .trailing) {
+                            Text(a.monto.valor.dinero).monospacedDigit()
+                            Text("\(a.fecha?.corta ?? "—") · \(a.creadoPor ?? "—")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                let queda = total - PagosNota.suma(pagos)
+                if queda > 0, !pagos.isEmpty {
+                    LabeledContent("Quedó a deber", value: queda.dinero)
+                }
+            }
+        }
     }
 }
 

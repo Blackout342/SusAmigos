@@ -50,7 +50,7 @@ enum Perfiles {
             return
         }
         let u = crear(nombre: nombre, ctx: ctx)
-        try? ctx.save()
+        Guardado.intentar(ctx)
         usar(u)
     }
 
@@ -63,6 +63,67 @@ enum Perfiles {
         u.creadoEn = .now
         u.color = colores.randomElement()
         return u
+    }
+
+    // MARK: Admin
+
+    /// En pantalla se llama «Admin». El valor guardado no cambia, para no perder el de los equipos que ya lo tienen.
+    static let dueno = "dueno"
+
+    enum ErrorPermiso: LocalizedError {
+        case soloDueno, ultimoDueno
+        var errorDescription: String? {
+            switch self {
+            case .soloDueno: "Solo el admin puede hacer esto."
+            case .ultimoDueno: "Tiene que quedar al menos un admin. Nombra a otro primero."
+            }
+        }
+    }
+
+    static func duenos(ctx: NSManagedObjectContext) -> [Usuario] { todos(ctx: ctx).filter { $0.rol == dueno } }
+
+    /// Sin ningún admin todavía, nadie queda bloqueado: la app pide elegirlo.
+    static func puede(_ quien: Usuario?, ctx: NSManagedObjectContext) -> Bool {
+        if quien?.rol == dueno, quien?.activo == true { return true }
+        return duenos(ctx: ctx).isEmpty
+    }
+
+    /// La persona que tiene la sesión. En demostración se puede ver todo.
+    static func administra(ctx: NSManagedObjectContext) -> Bool {
+        PersistenceController.shared.enDemo || puede(actual(ctx: ctx), ctx: ctx)
+    }
+
+    static func restablecerPIN(_ u: Usuario, por quien: Usuario?, ctx: NSManagedObjectContext) throws {
+        guard puede(quien, ctx: ctx) else { throw ErrorPermiso.soloDueno }
+        PIN.quitar(u)
+        Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: u.id, detalle: "Restableció el PIN de \(u.nombre ?? "")")
+        try Guardado.guardar(ctx)
+    }
+
+    static func desactivar(_ u: Usuario, por quien: Usuario?, ctx: NSManagedObjectContext) throws {
+        guard puede(quien, ctx: ctx) else { throw ErrorPermiso.soloDueno }
+        guard duenos(ctx: ctx) != [u] else { throw ErrorPermiso.ultimoDueno }
+        u.activo = false
+        Registro.anotar(ctx, accion: "canceló", entidad: "Usuario", referencia: u.id, detalle: "Desactivó el perfil de \(u.nombre ?? "")")
+        try Guardado.guardar(ctx)
+    }
+
+    static func hacerDueno(_ u: Usuario, _ si: Bool, por quien: Usuario?, ctx: NSManagedObjectContext) throws {
+        guard (u.rol == dueno) != si else { return }
+        guard puede(quien, ctx: ctx) else { throw ErrorPermiso.soloDueno }
+        if !si, duenos(ctx: ctx) == [u] { throw ErrorPermiso.ultimoDueno }
+        u.rol = si ? dueno : nil
+        Registro.anotar(ctx, accion: "editó", entidad: "Usuario", referencia: u.id,
+                        detalle: si ? "\(u.nombre ?? "") ahora es admin" : "\(u.nombre ?? "") dejó de ser admin")
+        try Guardado.guardar(ctx)
+    }
+
+    /// Una sola persona en su propio negocio: es admin. Con varias, se elige en Ajustes.
+    static func asignarDuenoUnico(ctx: NSManagedObjectContext) {
+        let lista = todos(ctx: ctx)
+        guard lista.count == 1, lista[0].rol == nil, !PersistenceController.shared.esInvitado else { return }
+        lista[0].rol = dueno
+        Guardado.intentar(ctx)
     }
 
     static let colores = ["blue", "green", "orange", "pink", "purple", "teal", "red", "indigo"]

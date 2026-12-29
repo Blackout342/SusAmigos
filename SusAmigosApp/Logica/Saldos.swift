@@ -33,7 +33,7 @@ extension Contacto {
     var tipoTexto: String { esAmbos ? "Cliente y proveedor" : tipoContacto.titulo }
 
     /// Predicado para listas: los de ese tipo y los que son ambos.
-    static func predicado(_ t: TipoContacto, soloActivos: Bool = true) -> NSPredicate {
+    nonisolated static func predicado(_ t: TipoContacto, soloActivos: Bool = true) -> NSPredicate {
         NSPredicate(format: soloActivos ? "(tipo == %@ OR tipo == 'ambos') AND activo == YES" : "(tipo == %@ OR tipo == 'ambos')", t.rawValue)
     }
 

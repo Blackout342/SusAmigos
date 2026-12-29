@@ -52,7 +52,18 @@ enum Biometria {
     }
 
     static func debeUsar(_ u: Usuario) -> Bool {
-        disponible && activa(u) && yaUsoPIN(u) && PIN.bloqueadoPor(u) == 0
+        !PIN.falta(u) && disponible && activa(u) && yaUsoPIN(u) && PIN.bloqueadoPor(u) == 0
+    }
+
+    /// Para "Olvidé mi PIN": pide el código, la contraseña o la huella del propio equipo.
+    static func confirmarDueno(para razon: String = "Poner un PIN nuevo") async -> (ok: Bool, motivo: String?) {
+        let c = LAContext()
+        var error: NSError?
+        guard c.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            return (false, "Este equipo no tiene código ni contraseña. Ponle uno en los Ajustes del sistema y vuelve a intentarlo.")
+        }
+        let ok = (try? await c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: razon)) ?? false
+        return (ok, nil)
     }
 
     static func autenticar(_ u: Usuario) async -> Bool {

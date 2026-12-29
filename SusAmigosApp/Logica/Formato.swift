@@ -6,13 +6,13 @@
 import Foundation
 import CoreData
 
-enum Estado {
+nonisolated enum Estado {
     static let activa = "activa"
     static let editada = "editada"
     static let cancelada = "cancelada"
 }
 
-enum TipoContacto: String, CaseIterable, Identifiable {
+nonisolated enum TipoContacto: String, CaseIterable, Identifiable {
     case cliente, proveedor
     var id: String { rawValue }
     var titulo: String { self == .cliente ? "Cliente" : "Proveedor" }
@@ -20,12 +20,12 @@ enum TipoContacto: String, CaseIterable, Identifiable {
 }
 
 extension Decimal {
-    var dinero: String {
+    nonisolated var dinero: String {
         formatted(.currency(code: "MXN").locale(Locale(identifier: "es_MX")))
     }
 
     /// Kilos con un decimal como máximo: "12.5 kg".
-    var kg: String { "\(formatted(.number.precision(.fractionLength(0...1)))) kg" }
+    nonisolated var kg: String { "\(formatted(.number.precision(.fractionLength(0...1)))) kg" }
 }
 
 extension Optional where Wrapped == NSDecimalNumber {
@@ -36,12 +36,13 @@ extension Date {
     var corta: String { formatted(date: .abbreviated, time: .shortened) }
 }
 
-enum FormaPago: String, CaseIterable, Identifiable {
-    case efectivo, transferencia, cheque, otro
+nonisolated enum FormaPago: String, CaseIterable, Identifiable {
+    case efectivo, tarjeta, transferencia, cheque, otro
     var id: String { rawValue }
     var titulo: String {
         switch self {
         case .efectivo: "Efectivo"
+        case .tarjeta: "Tarjeta"
         case .transferencia: "Transferencia"
         case .cheque: "Cheque"
         case .otro: "Otro"
@@ -50,11 +51,15 @@ enum FormaPago: String, CaseIterable, Identifiable {
     var icono: String {
         switch self {
         case .efectivo: "banknote"
+        case .tarjeta: "creditcard"
         case .transferencia: "arrow.left.arrow.right"
-        case .cheque: "doc.plaintext"
+        case .cheque: "doc.text"
         case .otro: "ellipsis.circle"
         }
     }
+
+    /// Un registro viejo, o uno sin valor, se lee como efectivo.
+    static func leer(_ raw: String?) -> FormaPago { FormaPago(rawValue: raw ?? "") ?? .efectivo }
 }
 
 enum CategoriaGasto: String, CaseIterable, Identifiable {
@@ -111,6 +116,24 @@ enum Rango {
         let cal = Calendar.current
         let inicio = cal.date(byAdding: .month, value: -anteriores, to: cal.inicioDeMes(mes)) ?? mes
         let fin = cal.finDeMes(mes)
+        return NSPredicate(format: "%K >= %@ AND %K < %@", campo, inicio as NSDate, campo, fin as NSDate)
+    }
+
+    /// Lunes a las 00:00 de la semana de `d`. La semana siempre corre de lunes a domingo.
+    static func inicioLunes(_ d: Date) -> Date {
+        let cal = Calendar.current
+        let dia = cal.startOfDay(for: d)
+        // En el calendario gregoriano el domingo es 1 y el lunes es 2.
+        let weekday = cal.component(.weekday, from: dia)
+        let desdeLunes = (weekday + 5) % 7
+        return cal.date(byAdding: .day, value: -desdeLunes, to: dia) ?? dia
+    }
+
+    /// De lunes 00:00 a domingo siguiente, sin incluir el lunes que sigue.
+    static func semana(_ d: Date, campo: String = "fecha") -> NSPredicate {
+        let cal = Calendar.current
+        let inicio = inicioLunes(d)
+        let fin = cal.date(byAdding: .day, value: 7, to: inicio) ?? d
         return NSPredicate(format: "%K >= %@ AND %K < %@", campo, inicio as NSDate, campo, fin as NSDate)
     }
 }

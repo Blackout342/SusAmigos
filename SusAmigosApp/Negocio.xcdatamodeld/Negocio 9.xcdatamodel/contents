@@ -1,0 +1,280 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="1" systemVersion="1" minimumToolsVersion="Automatic" sourceLanguage="Swift" usedWithCloudKit="YES" userDefinedModelVersionIdentifier="">
+    <!-- Clientes y proveedores. tipo: "cliente" | "proveedor". El saldo se calcula, no se guarda. -->
+    <entity name="Contacto" representedClassName="Contacto" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String" defaultValueString=""/>
+        <attribute name="telefono" optional="YES" attributeType="String"/>
+        <attribute name="tipo" optional="YES" attributeType="String" defaultValueString="cliente"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="negocio" optional="YES" attributeType="String"/>
+        <attribute name="telefono2" optional="YES" attributeType="String"/>
+        <attribute name="correo" optional="YES" attributeType="String"/>
+        <attribute name="direccion" optional="YES" attributeType="String"/>
+        <attribute name="ciudad" optional="YES" attributeType="String"/>
+        <attribute name="limiteCredito" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="foto" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+        <attribute name="activo" optional="YES" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="ventas" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Venta" inverseName="cliente" inverseEntity="Venta"/>
+        <relationship name="compras" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Compra" inverseName="proveedor" inverseEntity="Compra"/>
+        <relationship name="abonos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="contacto" inverseEntity="Abono"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="contactos" inverseEntity="Empresa"/>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <!-- estado: "activa" | "editada" | "cancelada". Nunca se borra: se cancela. -->
+    <entity name="Venta" representedClassName="Venta" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <!-- revision: los renglones vigentes son los que traen la misma que su nota. -->
+        <attribute name="revision" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="total" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="creadoEnDispositivo" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEnDispositivo" optional="YES" attributeType="String"/>
+        <relationship name="cliente" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="ventas" inverseEntity="Contacto"/>
+        <relationship name="pagos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="venta" inverseEntity="Abono"/>
+        <relationship name="lineas" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Linea" inverseName="venta" inverseEntity="Linea"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="ventas" inverseEntity="Empresa"/>
+        <fetchIndex name="porFecha">
+            <fetchIndexElement property="fecha" type="Binary" order="descending"/>
+        </fetchIndex>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <entity name="Compra" representedClassName="Compra" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <!-- revision: los renglones vigentes son los que traen la misma que su nota. -->
+        <attribute name="revision" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="total" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="creadoEnDispositivo" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEnDispositivo" optional="YES" attributeType="String"/>
+        <relationship name="proveedor" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="compras" inverseEntity="Contacto"/>
+        <relationship name="pagos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="compra" inverseEntity="Abono"/>
+        <relationship name="lineas" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Linea" inverseName="compra" inverseEntity="Linea"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="compras" inverseEntity="Empresa"/>
+        <fetchIndex name="porFecha">
+            <fetchIndexElement property="fecha" type="Binary" order="descending"/>
+        </fetchIndex>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <!-- Renglón de una venta o compra.
+         producto: "cuartoRes" (descuenta cuartos) | "kilosRes" (carne suelta, no descuenta cuartos) | "puerco"
+         importe = kilos * precioKilo -->
+    <entity name="Linea" representedClassName="Linea" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- revision: los renglones vigentes son los que traen la misma que su nota. -->
+        <attribute name="revision" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="producto" optional="YES" attributeType="String" defaultValueString="cuartoRes"/>
+        <attribute name="cuartos" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="kilos" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="precioKilo" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="importe" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="orden" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+        <relationship name="venta" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Venta" inverseName="lineas" inverseEntity="Venta"/>
+        <relationship name="compra" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Compra" inverseName="lineas" inverseEntity="Compra"/>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <!-- direccion: "cobro" (cliente nos paga) | "pago" (le pagamos al proveedor).
+         venta/compra ligan el pago al momento con su nota. Si se desliga, sigue como abono a la cuenta. -->
+    <entity name="Abono" representedClassName="Abono" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="monto" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="direccion" optional="YES" attributeType="String" defaultValueString="cobro"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="creadoEnDispositivo" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEnDispositivo" optional="YES" attributeType="String"/>
+        <relationship name="contacto" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Contacto" inverseName="abonos" inverseEntity="Contacto"/>
+        <relationship name="venta" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Venta" inverseName="pagos" inverseEntity="Venta"/>
+        <relationship name="compra" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Compra" inverseName="pagos" inverseEntity="Compra"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="abonos" inverseEntity="Empresa"/>
+        <fetchIndex name="porFecha">
+            <fetchIndexElement property="fecha" type="Binary" order="descending"/>
+        </fetchIndex>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <!-- categoria: "diesel" | "luz" | "gas" | "comida" | "arreglos" | "otro" -->
+    <entity name="Gasto" representedClassName="Gasto" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="categoria" optional="YES" attributeType="String" defaultValueString="otro"/>
+        <attribute name="concepto" optional="YES" attributeType="String"/>
+        <attribute name="monto" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="formaPago" optional="YES" attributeType="String" defaultValueString="efectivo"/>
+        <attribute name="notas" optional="YES" attributeType="String"/>
+        <attribute name="estado" optional="YES" attributeType="String" defaultValueString="activa"/>
+        <attribute name="creadoPor" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="creadoEnDispositivo" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEnDispositivo" optional="YES" attributeType="String"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="gastos" inverseEntity="Empresa"/>
+        <fetchIndex name="porFecha">
+            <fetchIndexElement property="fecha" type="Binary" order="descending"/>
+        </fetchIndex>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+
+    <!-- Bitácora de todo lo que pasa: quién, cuándo y qué.
+         accion: "creó" | "editó" | "canceló"
+         entidad: "Venta" | "Compra" | "Abono" | "Gasto" | "Contacto"
+         detalle: resumen legible del cambio (antes → después) -->
+    <entity name="Bitacora" representedClassName="Bitacora" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="fecha" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="usuario" optional="YES" attributeType="String"/>
+        <attribute name="accion" optional="YES" attributeType="String"/>
+        <attribute name="entidad" optional="YES" attributeType="String"/>
+        <attribute name="referenciaID" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="folio" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="detalle" optional="YES" attributeType="String"/>
+        <attribute name="dispositivo" optional="YES" attributeType="String"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="bitacora" inverseEntity="Empresa"/>
+        <fetchIndex name="porFecha">
+            <fetchIndexElement property="fecha" type="Binary" order="descending"/>
+        </fetchIndex>
+        <fetchIndex name="porId">
+            <fetchIndexElement property="id" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+    <!-- Raíz del negocio: todo cuelga de aquí para poder compartirlo completo por iCloud. -->
+    <entity name="Empresa" representedClassName="Empresa" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <!-- Aviso de privacidad del negocio. Opcionales para no romper las versiones anteriores. -->
+        <attribute name="responsableNombre" optional="YES" attributeType="String"/>
+        <attribute name="domicilio" optional="YES" attributeType="String"/>
+        <attribute name="correoContacto" optional="YES" attributeType="String"/>
+        <!-- Datos del ticket: iguales en todos los equipos. -->
+        <attribute name="telefonoTicket" optional="YES" attributeType="String"/>
+        <attribute name="direccionTicket" optional="YES" attributeType="String"/>
+        <attribute name="mensajeTicket" optional="YES" attributeType="String"/>
+        <relationship name="contactos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Contacto" inverseName="empresa" inverseEntity="Contacto"/>
+        <relationship name="ventas" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Venta" inverseName="empresa" inverseEntity="Venta"/>
+        <relationship name="compras" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Compra" inverseName="empresa" inverseEntity="Compra"/>
+        <relationship name="abonos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Abono" inverseName="empresa" inverseEntity="Abono"/>
+        <relationship name="gastos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Gasto" inverseName="empresa" inverseEntity="Gasto"/>
+        <relationship name="bitacora" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Bitacora" inverseName="empresa" inverseEntity="Bitacora"/>
+        <relationship name="usuarios" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Usuario" inverseName="empresa" inverseEntity="Usuario"/>
+        <relationship name="fondos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="FondoCaja" inverseName="empresa" inverseEntity="FondoCaja"/>
+        <relationship name="equipos" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Equipo" inverseName="empresa" inverseEntity="Equipo"/>
+    </entity>
+    <!-- Personas que usan la app (perfil con foto). -->
+    <entity name="Usuario" representedClassName="Usuario" syncable="YES" codeGenerationType="class">
+        <!-- rol: "dueno" administra personas, respaldos y datos del negocio. Vacío: captura normal. -->
+        <attribute name="rol" optional="YES" attributeType="String"/>
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String"/>
+        <attribute name="puesto" optional="YES" attributeType="String"/>
+        <attribute name="telefono" optional="YES" attributeType="String"/>
+        <attribute name="foto" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+        <attribute name="color" optional="YES" attributeType="String"/>
+        <attribute name="pinHash" optional="YES" attributeType="String"/>
+        <attribute name="pinSal" optional="YES" attributeType="String"/>
+        <attribute name="activo" optional="YES" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="usuarios" inverseEntity="Empresa"/>
+    </entity>
+    <!-- Con cuánto se abrió la caja. dia: "2026-12-29" en hora local. Si dos equipos lo anotan, vale el más reciente. -->
+    <entity name="FondoCaja" representedClassName="FondoCaja" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="dia" optional="YES" attributeType="String"/>
+        <attribute name="monto" optional="YES" attributeType="Decimal" defaultValueString="0"/>
+        <attribute name="modificadoPor" optional="YES" attributeType="String"/>
+        <attribute name="modificadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="fondos" inverseEntity="Empresa"/>
+    </entity>
+    <!-- Cada aparato que captura y su letra de folio. Así dos equipos no comparten letra. -->
+    <entity name="Equipo" representedClassName="Equipo" syncable="YES" codeGenerationType="class">
+        <!-- copia: distingue dos registros físicos con el mismo id (restaurado en dos equipos). -->
+        <attribute name="copia" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <!-- versionRegistro: sube en cada cambio. Sirve para detectar ediciones encimadas. -->
+        <attribute name="versionRegistro" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="id" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="nombre" optional="YES" attributeType="String"/>
+        <attribute name="letra" optional="YES" attributeType="String"/>
+        <attribute name="creadoEn" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+        <relationship name="empresa" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Empresa" inverseName="equipos" inverseEntity="Empresa"/>
+    </entity>
+</model>

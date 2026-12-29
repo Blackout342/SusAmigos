@@ -8,6 +8,37 @@
 import Foundation
 import CoreData
 
+/// La tarjeta del chat recuerda si el borrador sigue abierto, ya se guardó o se descartó.
+/// El valor que se ve está en ChatAsistente: la copia dentro del mensaje no cambia al hacer scroll.
+enum EstadoBorrador: Equatable {
+    case pendiente
+    case guardado(folio: String?, resumen: String, objectID: NSManagedObjectID)
+    case descartado
+
+    /// "✓ Venta guardada · folio 128", o el aviso si después la cancelaron en otra pantalla.
+    func linea(etiqueta: String, femenino: Bool, cancelada: Bool) -> String {
+        if cancelada { return femenino ? "Guardada · después cancelada" : "Guardado · después cancelado" }
+        switch self {
+        case .guardado(let folio, _, _):
+            let verbo = femenino ? "guardada" : "guardado"
+            if let folio, !folio.isEmpty { return "✓ \(etiqueta) \(verbo) · folio \(folio)" }
+            return "✓ \(etiqueta) \(verbo)"
+        case .descartado:
+            return "Descartado"
+        case .pendiente:
+            return ""
+        }
+    }
+
+    /// La nota, el gasto o el abono se canceló después, o el contacto se desactivó.
+    static func estaCancelado(_ id: NSManagedObjectID, ctx: NSManagedObjectContext) -> Bool {
+        guard let obj = try? ctx.existingObject(with: id), !obj.isDeleted else { return false }
+        if let c = obj as? Contacto { return !c.activo }
+        if let estado = obj.value(forKey: "estado") as? String { return estado == Estado.cancelada }
+        return false
+    }
+}
+
 enum AccionChat {
     case imprimir(titulo: String, reporte: Reporte, formato: FormatoPDF)
     case venta(BorradorVenta)
@@ -21,6 +52,7 @@ enum AccionChat {
 
 struct BorradorGasto: Identifiable {
     let id = UUID()
+    var estado: EstadoBorrador = .pendiente
     var categoria: CategoriaGasto
     var concepto: String
     var monto: Decimal
@@ -29,6 +61,7 @@ struct BorradorGasto: Identifiable {
 
 struct BorradorCompra: Identifiable {
     let id = UUID()
+    var estado: EstadoBorrador = .pendiente
     var proveedor: Contacto?
     var nombreBuscado: String
     var renglones: [RenglonBorrador]
@@ -37,6 +70,7 @@ struct BorradorCompra: Identifiable {
 
 struct BorradorContacto: Identifiable {
     let id = UUID()
+    var estado: EstadoBorrador = .pendiente
     var tipo: TipoContacto
     var nombre: String
     var telefono: String
@@ -45,6 +79,7 @@ struct BorradorContacto: Identifiable {
 /// Abono preparado por el asistente (no se guarda solo).
 struct BorradorAbono: Identifiable {
     let id = UUID()
+    var estado: EstadoBorrador = .pendiente
     let contacto: Contacto
     let tipo: TipoContacto          // .cliente = nos paga · .proveedor = le pagamos
     let monto: Decimal
@@ -53,6 +88,7 @@ struct BorradorAbono: Identifiable {
 
 struct BorradorVenta: Identifiable {
     let id = UUID()
+    var estado: EstadoBorrador = .pendiente
     var cliente: Contacto?
     var nombreBuscado: String
     var renglones: [RenglonBorrador]
@@ -75,13 +111,14 @@ enum PendienteChat {
     case nombreAbono(monto: Decimal, forma: FormaPago, aProveedor: Bool?)
     case montoAbono(nombre: String, forma: FormaPago, aProveedor: Bool)
     case montoGasto(CategoriaGasto, concepto: String, forma: FormaPago)
+    case ladoAbono(nombre: String, monto: Decimal, forma: FormaPago)
     case nombreMensaje
     case nombreEstadoCuenta(hoja: Bool)
     case nombreVenta(renglones: [RenglonBorrador])
 }
 
 enum AccionesChat {
-    private static var ctx: NSManagedObjectContext { PersistenceController.shared.container.viewContext }
+    private static var ctx: NSManagedObjectContext { PersistenceController.shared.contextoActivo }
     private static let cal = Calendar.current
 
     // MARK: - Imprimir
@@ -125,11 +162,21 @@ enum AccionesChat {
 
     // MARK: - Abonos
 
-    static func forma(_ texto: String) -> FormaPago {
+    static func forma(_ texto: String) -> FormaPago { formaMencionada(texto) ?? .efectivo }
+
+    /// nil si no se dijo cómo se pagó.
+    static func formaMencionada(_ texto: String) -> FormaPago? {
         let t = Consultas.normalizar(texto)
         if t.contains("transfer") || t.contains("deposit") || t.contains("spei") { return .transferencia }
         if t.contains("cheque") { return .cheque }
-        return .efectivo
+        if t.contains("tarjeta") || t.contains("terminal") { return .tarjeta }
+        if t.contains("efectivo") { return .efectivo }
+        return nil
+    }
+
+    /// De qué lado va el abono. Con alguien que es cliente y proveedor manda lo que dijo la persona.
+    static func lado(_ c: Contacto, aProveedor: Bool?) -> TipoContacto {
+        c.esAmbos ? (aProveedor == true ? .proveedor : .cliente) : c.tipoContacto
     }
 
     /// Prepara (no guarda) un cobro a cliente o un pago a proveedor.
@@ -141,8 +188,13 @@ enum AccionesChat {
             BuzonAcciones.shared.pendiente = .nombreAbono(monto: monto, forma: forma, aProveedor: aProveedor)
             return (error ?? "¿De quién es el abono?", nil)
         }
-        let tipo: TipoContacto = c.tipoContacto
-        let saldo = c.saldoEn(tipo)
+        // Es cliente y proveedor y no se dijo quién pagó: se pregunta, porque de un lado sube y del otro baja.
+        if c.esAmbos, aProveedor == nil {
+            BuzonAcciones.shared.pendiente = .ladoAbono(nombre: c.nombre ?? "", monto: monto, forma: forma)
+            return ("\(c.nombre ?? "") es cliente y proveedor. ¿Nos pagó o le pagamos?", nil)
+        }
+        let tipo = lado(c, aProveedor: aProveedor)
+        let saldo = c.esAmbos ? c.saldoComo(tipo) : c.saldo
         guard monto > 0 else {
             BuzonAcciones.shared.pendiente = .montoAbono(nombre: c.nombre ?? "", forma: forma, aProveedor: tipo == .proveedor)
             return ("¿De cuánto es el \(tipo == .cliente ? "abono" : "pago")? \(c.nombre ?? "") \(tipo == .cliente ? "debe" : "tiene un saldo de") \(saldo.dinero).", nil)
@@ -301,14 +353,18 @@ enum AccionesChat {
             let nuevoMonto = m > 0 ? m : monto(en: respuesta)
             let nombre = respuesta.filter { !$0.isNumber }.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             return prepararAbono(nombre: nombre, monto: nuevoMonto, forma: f, aProveedor: aProv)
+        case .ladoAbono(let nombre, let m, let f):
+            let pagamos = q.contains("le pag") || q.contains("pagamos") || q.contains("nosotros")
+            guard pagamos || q.contains("nos") || q.contains("abon") || q.contains("cobr") || q.contains("el ") else { return nil }
+            return prepararAbono(nombre: nombre, monto: m, forma: f, aProveedor: pagamos)
         case .montoAbono(let nombre, let f, let aProv):
             let m = monto(en: respuesta)
             guard m > 0 else { return nil }
-            return prepararAbono(nombre: nombre, monto: m, forma: q.contains("transfer") ? .transferencia : f, aProveedor: aProv)
+            return prepararAbono(nombre: nombre, monto: m, forma: formaMencionada(q) ?? f, aProveedor: aProv)
         case .montoGasto(let c, let concepto, let f):
             let m = monto(en: respuesta)
             guard m > 0 else { return nil }
-            return prepararGasto(categoria: c, concepto: concepto, monto: m, forma: q.contains("transfer") ? .transferencia : f)
+            return prepararGasto(categoria: c, concepto: concepto, monto: m, forma: formaMencionada(q) ?? f)
         case .nombreMensaje:
             return mensaje(para: respuesta)
         case .nombreEstadoCuenta(let hoja):

@@ -30,7 +30,8 @@ struct RenglonBorrador: Identifiable, Equatable {
     var precioKilo: Decimal = 0
     /// Para "Otro": qué se vendió (cabrito, borrego…).
     var nombreOtro: String = ""
-    var importe: Decimal { kilos * precioKilo }
+    /// Redondeado a centavos: el total siempre es la suma exacta de lo que se ve.
+    var importe: Decimal { (kilos * precioKilo).redondeado }
 
     var nombreMostrado: String {
         let n = nombreOtro.trimmingCharacters(in: .whitespaces)
@@ -74,16 +75,83 @@ enum Folios {
     static let clave = "serieFolio"
     static let letras = (65...90).map { String(UnicodeScalar(UInt8($0))) }   // A…Z
 
-    /// Letra de este equipo. La primera vez se toma la inicial del usuario (se cambia en Ajustes).
-    static var serie: String {
-        get {
-            if let s = UserDefaults.standard.string(forKey: clave), letras.contains(s) { return s }
-            let inicial = String(UsuarioActual.nombre.folding(options: .diacriticInsensitive, locale: nil).uppercased().prefix(1))
-            let s = letras.contains(inicial) ? inicial : "A"
-            UserDefaults.standard.set(s, forKey: clave)
-            return s
+    /// Letra de este equipo. Queda anotada en la base; si otro ya la tiene, se toma una libre.
+    /// Si dos equipos eligieron la misma sin internet, al sincronizar la conserva el primero y el otro cambia solo.
+    static func letraDeEsteEquipo(ctx: NSManagedObjectContext, id: UUID = Dispositivo.id,
+                                  nombre: String = Dispositivo.etiqueta, preferida: String? = nil) -> String {
+        let equipos = (try? ctx.fetch(Equipo.fetchRequest())) ?? []
+        let otros = equipos.filter { $0.id != id }
+        let ocupadas = Set(otros.compactMap(\.letra))
+        if let mio = equipos.first(where: { $0.id == id }) {
+            if let l = mio.letra, letras.contains(l), !otros.contains(where: { $0.letra == l && vaPrimero($0, que: mio) }) {
+                return l
+            }
+            let nueva = libre(desde: mio.letra ?? "A", ocupadas: ocupadas, ctx: ctx)
+            mio.letra = nueva
+            return nueva
         }
-        set { UserDefaults.standard.set(newValue, forKey: clave) }
+        // Un equipo que ya venía numerando conserva su letra, si nadie más la tiene.
+        let previa = preferida ?? UserDefaults.standard.string(forKey: clave)
+        let elegida: String
+        if let previa, letras.contains(previa), !ocupadas.contains(previa) {
+            elegida = previa
+        } else {
+            elegida = libre(desde: sugerida(id), ocupadas: ocupadas, ctx: ctx)
+        }
+        let e = Equipo(context: ctx)
+        PersistenceController.shared.asignar(e)
+        e.id = id
+        e.nombre = nombre
+        e.letra = elegida
+        e.creadoEn = .now
+        return elegida
+    }
+
+    /// Letras que ya usan los demás equipos.
+    static func ocupadas(ctx: NSManagedObjectContext) -> Set<String> {
+        let equipos = (try? ctx.fetch(Equipo.fetchRequest())) ?? []
+        return Set(equipos.filter { $0.id != Dispositivo.id }.compactMap(\.letra))
+    }
+
+    /// Cambia la letra desde Ajustes. No acepta una que ya tenga otro equipo.
+    static func cambiar(a letra: String, ctx: NSManagedObjectContext) {
+        guard letras.contains(letra), !ocupadas(ctx: ctx).contains(letra) else { return }
+        _ = letraDeEsteEquipo(ctx: ctx)
+        ((try? ctx.fetch(Equipo.fetchRequest())) ?? []).first { $0.id == Dispositivo.id }?.letra = letra
+        Guardado.intentar(ctx)
+    }
+
+    /// El teléfono usa la inicial de la persona. iPad y Mac parten de su propio identificador,
+    /// para no chocar con el teléfono de la misma persona aunque todavía no sincronicen.
+    private static func sugerida(_ id: UUID) -> String {
+        let inicial = String(UsuarioActual.nombre.folding(options: .diacriticInsensitive, locale: nil).uppercased().prefix(1))
+        if Plataforma.esTelefono, letras.contains(inicial) { return inicial }
+        let suma = id.uuidString.utf8.reduce(0) { $0 + Int($1) }
+        let letra = letras[suma % letras.count]
+        return letra == inicial ? letras[(suma + 1) % letras.count] : letra
+    }
+
+    /// Primera letra sin dueño y sin folios, empezando por `desde`.
+    private static func libre(desde: String, ocupadas: Set<String>, ctx: NSManagedObjectContext) -> String {
+        let inicio = letras.firstIndex(of: desde) ?? 0
+        let orden = letras.indices.map { letras[(inicio + $0) % letras.count] }
+        return orden.first { !ocupadas.contains($0) && !tieneFolios($0, ctx: ctx) }
+            ?? orden.first { !ocupadas.contains($0) } ?? desde
+    }
+
+    private static func tieneFolios(_ letra: String, ctx: NSManagedObjectContext) -> Bool {
+        let b = base(letra)
+        return ["Venta", "Compra"].contains { entidad in
+            let r = NSFetchRequest<NSManagedObject>(entityName: entidad)
+            r.predicate = NSPredicate(format: "folio > %lld AND folio < %lld", b, b + bloque)
+            r.fetchLimit = 1
+            return ((try? ctx.count(for: r)) ?? 0) > 0
+        }
+    }
+
+    private static func vaPrimero(_ a: Equipo, que b: Equipo) -> Bool {
+        let fa = a.creadoEn ?? .distantPast, fb = b.creadoEn ?? .distantPast
+        return fa == fb ? (a.id?.uuidString ?? "") < (b.id?.uuidString ?? "") : fa < fb
     }
 
     static func base(_ letra: String) -> Int64 {
@@ -92,7 +160,7 @@ enum Folios {
 
     /// Siguiente folio de ESTE equipo para ventas o compras.
     static func siguiente(_ entidad: String, ctx: NSManagedObjectContext, letra: String? = nil) -> Int64 {
-        let b = base(letra ?? serie)
+        let b = base(letra ?? letraDeEsteEquipo(ctx: ctx))
         let r = NSFetchRequest<NSDictionary>(entityName: entidad)
         r.resultType = .dictionaryResultType
         r.predicate = NSPredicate(format: "folio > %lld AND folio < %lld", b, b + bloque)
@@ -148,11 +216,13 @@ extension Array where Element == Linea {
 }
 
 extension Venta {
-    var lineasArray: [Linea] { Array((lineas as? Set<Linea>) ?? []) }
+    /// Solo los renglones vigentes de la nota.
+    var lineasArray: [Linea] { Renglones.vigentes((lineas as? Set<Linea>) ?? [], revision: revision, total: total.valor) }
 }
 
 extension Compra {
-    var lineasArray: [Linea] { Array((lineas as? Set<Linea>) ?? []) }
+    /// Solo los renglones vigentes de la nota.
+    var lineasArray: [Linea] { Renglones.vigentes((lineas as? Set<Linea>) ?? [], revision: revision, total: total.valor) }
 }
 
 extension Contacto {

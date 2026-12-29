@@ -7,34 +7,51 @@ import SwiftUI
 import CoreData
 
 struct BitacoraView: View {
-    @FetchRequest(sortDescriptors: [SortDescriptor(\Bitacora.fecha, order: .reverse)], animation: .default)
-    private var registros: FetchedResults<Bitacora>
+    @FetchRequest private var registros: FetchedResults<Bitacora>
+    @Environment(\.repositorio) private var repo
     @FetchRequest(sortDescriptors: []) private var usuariosPerfil: FetchedResults<Usuario>
     @State private var busqueda = ""
     @State private var buscarAbierto = false
     @State private var nav = Navegacion.shared
     @State private var usuario = "Todos"
     @State private var accion = "Todas"
+    @State private var dispositivo = "Todos"
     @State private var limite = 200
-    private var filtrando: Bool { usuario != "Todos" || accion != "Todas" }
+    private var filtrando: Bool { usuario != "Todos" || accion != "Todas" || dispositivo != "Todos" }
 
-    private var usuarios: [String] {
-        ["Todos"] + Array(Set(registros.compactMap(\.usuario))).sorted()
+    @State private var usuarios = ["Todos"]
+    /// Equipos que ya aparecen en el historial. "—" son los registros viejos, sin dispositivo.
+    @State private var dispositivos = ["Todos"]
+
+    init() {
+        // Por lotes: el historial crece sin límite y no hace falta tenerlo entero en memoria.
+        let r = Bitacora.fetchRequest()
+        r.sortDescriptors = [NSSortDescriptor(key: "fecha", ascending: false)]
+        r.fetchBatchSize = 100
+        _registros = FetchRequest(fetchRequest: r, animation: .default)
     }
 
-    private var filtrados: [Bitacora] {
-        registros.filter { b in
-            (usuario == "Todos" || b.usuario == usuario)
-            && (accion == "Todas" || b.accion == accion)
-            && (busqueda.isEmpty
-                || (b.detalle ?? "").localizedCaseInsensitiveContains(busqueda)
-                || (b.entidad ?? "").localizedCaseInsensitiveContains(busqueda)
-                || (b.folio > 0 && Folios.candidatos(busqueda).contains(b.folio)))
+    private var filtro: NSPredicate? {
+        var p: [NSPredicate] = []
+        if usuario != "Todos" { p.append(NSPredicate(format: "usuario == %@", usuario)) }
+        if accion != "Todas" { p.append(NSPredicate(format: "accion == %@", accion)) }
+        if dispositivo == "—" { p.append(NSPredicate(format: "dispositivo == nil OR dispositivo == ''")) }
+        else if dispositivo != "Todos" { p.append(NSPredicate(format: "dispositivo == %@", dispositivo)) }
+        let t = busqueda.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty {
+            let folios = Folios.candidatos(t).map { NSNumber(value: $0) }
+            p.append(NSPredicate(format: "detalle CONTAINS[cd] %@ OR entidad CONTAINS[cd] %@ OR (folio > 0 AND folio IN %@)", t, t, folios))
         }
+        return p.isEmpty ? nil : NSCompoundPredicate(andPredicateWithSubpredicates: p)
+    }
+
+    private func cargarOpciones() {
+        usuarios = ["Todos"] + Dispositivo.distintos("usuario", ctx: repo.contexto).compactMap { $0 }.sorted()
+        dispositivos = ["Todos"] + Dispositivo.usados(ctx: repo.contexto)
     }
 
     private var porDia: [(Date, [Bitacora])] {
-        let lista = Array(filtrados.prefix(limite))
+        let lista = Array(registros.prefix(limite))
         let grupos = Dictionary(grouping: lista) { Calendar.current.startOfDay(for: $0.fecha ?? .distantPast) }
         return grupos.sorted { $0.key > $1.key }
     }
@@ -47,7 +64,7 @@ struct BitacoraView: View {
                         ForEach(lista) { b in fila(b) }
                     }
                 }
-                if filtrados.count > limite {
+                if registros.count > limite {
                     Button("Cargar más") { limite += 200 }
                 }
             }
@@ -55,13 +72,19 @@ struct BitacoraView: View {
             .fondoApp()
             .navigationTitle("Bitácora")
             .tituloCompacto()
+            .botonAyuda("bitacora")
             .onChange(of: nav.buscarPendiente) { _, pedir in
                 // ⌘F abre el buscador si la sección visible es la bitácora.
                 guard pedir, nav.seccion == .bitacora else { return }
                 buscarAbierto = true
                 nav.buscarPendiente = false
             }
+            .onChange(of: "\(usuario)|\(accion)|\(dispositivo)|\(busqueda)") { _, _ in
+                registros.nsPredicate = filtro
+                limite = 200
+            }
             .onAppear {
+                cargarOpciones()
                 if nav.buscarPendiente && nav.seccion == .bitacora {
                     buscarAbierto = true
                     nav.buscarPendiente = false
@@ -84,9 +107,18 @@ struct BitacoraView: View {
                             Label("Canceló", systemImage: "xmark.circle").tag("canceló")
                         } label: { Label("Acción", systemImage: "bolt") }
                         .pickerStyle(.inline)
+                        Picker(selection: $dispositivo) {
+                            ForEach(dispositivos, id: \.self) { d in
+                                Label(d == "Todos" ? "Todos los dispositivos" : d,
+                                      systemImage: d == "Todos" ? "ipad.and.iphone" : "desktopcomputer").tag(d)
+                            }
+                        } label: { Label("Dispositivo", systemImage: "ipad.and.iphone") }
+                        .pickerStyle(.inline)
                         if filtrando {
                             Divider()
-                            Button("Quitar filtros", systemImage: "xmark") { usuario = "Todos"; accion = "Todas" }
+                            Button("Quitar filtros", systemImage: "xmark") {
+                                usuario = "Todos"; accion = "Todas"; dispositivo = "Todos"
+                            }
                         }
                     } label: {
                         Label("Filtrar", systemImage: filtrando ? "line.3.horizontal.decrease.circle.fill"
@@ -95,7 +127,7 @@ struct BitacoraView: View {
                 }
             }
             .overlay {
-                if registros.isEmpty {
+                if registros.isEmpty && !filtrando && busqueda.isEmpty {
                     ContentUnavailableView("Sin movimientos", systemImage: "clock.arrow.circlepath",
                                            description: Text("Aquí aparece cada cosa que se registra, edita o cancela."))
                 }
@@ -129,6 +161,7 @@ struct BitacoraView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text(b.detalle ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(Dispositivo.visible(b.dispositivo)).font(.caption).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 2)

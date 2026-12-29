@@ -55,7 +55,9 @@ enum MensajeCobro {
         var n = (telefono ?? "").filter(\.isNumber)
         guard !n.isEmpty else { return nil }
         if n.count == 10 { n = "52" + n }
-        let q = texto.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        var permitidos = CharacterSet.urlQueryAllowed
+        permitidos.remove(charactersIn: "&+=#?")   // si no, WhatsApp corta el mensaje
+        let q = texto.addingPercentEncoding(withAllowedCharacters: permitidos) ?? ""
         return URL(string: "https://wa.me/\(n)?text=\(q)")
     }
 }
@@ -63,7 +65,7 @@ enum MensajeCobro {
 // MARK: - Avisos
 
 struct Aviso: Identifiable {
-    enum Tipo { case cobro, precio, inventario, folio }
+    enum Tipo { case respaldo, datos, cobro, precio, inventario, folio }
     let id = UUID()
     let tipo: Tipo
     let titulo: String
@@ -72,6 +74,8 @@ struct Aviso: Identifiable {
 
     var icono: String {
         switch tipo {
+        case .respaldo: "externaldrive.badge.exclamationmark"
+        case .datos: "exclamationmark.triangle"
         case .cobro: "person.crop.circle.badge.exclamationmark"
         case .precio: "chart.line.uptrend.xyaxis"
         case .inventario: "square.grid.2x2"
@@ -87,6 +91,16 @@ enum Avisos {
         var lista: [Aviso] = []
         let cal = Calendar.current
         let hoy = cal.startOfDay(for: .now)
+
+        // 0) La copia fuera del equipo. La cuida el dueño, no los invitados.
+        let p = PersistenceController.shared
+        if !p.enDemo, !p.esInvitado, let r = RespaldoAutomatico.shared.aviso {
+            lista.append(Aviso(tipo: .respaldo, titulo: r.titulo, detalle: r.detalle))
+        }
+
+        for texto in Integridad.shared.pendientes.prefix(3) where !p.enDemo {
+            lista.append(Aviso(tipo: .datos, titulo: "Revisa una nota", detalle: texto))
+        }
 
         // 1) Clientes que deben y llevan mucho sin abonar (o cuya deuda creció en 30 días).
         let rc = Contacto.fetchRequest()
@@ -137,7 +151,7 @@ enum Avisos {
         let rl = Linea.fetchRequest()
         rl.predicate = NSPredicate(format: "producto == 'cuartoRes' AND venta != nil AND venta.estado != 'cancelada' AND venta.fecha >= %@", hace7 as NSDate)
         var vendidos = 0
-        for l in (try? ctx.fetch(rl)) ?? [] { vendidos += Int(l.cuartos) }
+        for l in (try? ctx.fetch(rl)) ?? [] where l.vigente { vendidos += Int(l.cuartos) }
         let porDia = Double(vendidos) / 7
         if existencia < 0 {
             lista.append(Aviso(tipo: .inventario, titulo: "Inventario en negativo",

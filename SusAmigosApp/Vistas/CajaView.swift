@@ -23,13 +23,17 @@ struct CajaView: View {
     @Bindable private var nav = Navegacion.shared
 
     @State private var dia = Date()
-    /// Dinero con el que se abrió la caja ese día (se guarda por día en este equipo).
+    /// Dinero con el que se abrió la caja ese día. Está en la base: lo ven todos los equipos.
     @State private var fondo: Decimal = 0
+    @State private var pendiente: (Date, Decimal)?
+    @State private var guardarFondo: Task<Void, Never>?
+    @FetchRequest(sortDescriptors: [], predicate: Caja.predicado(.now)) private var fondosDia: FetchedResults<FondoCaja>
     @State private var nuevoCobro = false
     @State private var nuevoPago = false
     @State private var nuevoGasto = false
     @State private var editarAbono: Abono?
     @State private var editarGasto: Gasto?
+    @State private var porCancelar: CancelacionPendiente?
     private let cal = Calendar.current
 
     private func delDia(_ f: Date?) -> Bool { cal.isDate(f ?? .distantPast, inSameDayAs: dia) }
@@ -63,25 +67,42 @@ struct CajaView: View {
 
     private var deberiaHaber: Decimal { fondo + efectivoNeto }
 
-    private static func claveFondo(_ d: Date) -> String {
-        "fondoCaja-" + d.formatted(.iso8601.year().month().day())
+    /// Guarda poco después de terminar de escribir, no en cada número.
+    private func programarFondo(_ monto: Decimal) {
+        guardarFondo?.cancel()
+        guard monto != Caja.fondo(dia, ctx: ctx) else { return }
+        pendiente = (dia, monto)
+        guardarFondo = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            escribirFondo()
+        }
     }
-    static func fondoGuardado(_ d: Date) -> Decimal {
-        Decimal(string: UserDefaults.standard.string(forKey: claveFondo(d)) ?? "") ?? 0
+
+    private func escribirFondo() {
+        guardarFondo?.cancel()
+        guard let (d, monto) = pendiente else { return }
+        pendiente = nil
+        do { try Caja.guardarFondo(monto, dia: d, repo: repo) }
+        catch { AvisoError.shared.texto = error.localizedDescription }
+    }
+
+    private func cambiarDia(_ d: Date) {
+        escribirFondo()
+        fondosDia.nsPredicate = Caja.predicado(d)
+        fondo = Caja.fondo(d, ctx: ctx)
     }
 
     /// Cuánto dinero en efectivo debería haber en la caja.
     private var balanceDelDia: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Label("Debería haber en caja", systemImage: "banknote.fill")
-                    .font(.headline)
-                Spacer()
-                Text(deberiaHaber.dinero)
-                    .font(.title.bold()).monospacedDigit()
-                    .foregroundStyle(deberiaHaber >= 0 ? Color.primary : Color.red)
-                    .lineLimit(1).minimumScaleFactor(0.6)
-            }
+            // El título arriba y la cantidad abajo: en el iPhone no caben juntos con miles de pesos.
+            Label("Efectivo que debería haber", systemImage: "banknote.fill")
+                .font(.headline)
+            Text(deberiaHaber.dinero)
+                .font(.title.bold()).monospacedDigit()
+                .foregroundStyle(deberiaHaber >= 0 ? Color.primary : Color.red)
+                .lineLimit(1).minimumScaleFactor(0.6)
             Divider()
             HStack {
                 Text("Con cuánto se abrió")
@@ -92,25 +113,39 @@ struct CajaView: View {
                     .frame(width: 110)
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
-                    .onChange(of: fondo) { _, f in
-                        UserDefaults.standard.set(NSDecimalNumber(decimal: f).stringValue, forKey: Self.claveFondo(dia))
-                    }
+                    .onChange(of: fondo) { _, f in programarFondo(f) }
+                    .onSubmit(escribirFondo)
             }
             renglon("+ Cobros en efectivo", suma(cobros, soloEfectivo: true), .green)
             renglon("− Pagos a proveedores en efectivo", suma(pagos, soloEfectivo: true), .orange)
             renglon("− Gastos en efectivo", suma(gastosDia, soloEfectivo: true), .red)
             Text("Vendido en el día: \(vendido.dinero) · cobrado en total: \(suma(cobros).dinero)")
                 .font(.caption).foregroundStyle(.secondary)
-            let otros = suma(cobros) - suma(cobros, soloEfectivo: true)
-            if otros > 0 {
-                Text("Además se cobraron \(otros.dinero) por transferencia o cheque (no están en la caja).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
         .font(.subheadline)
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.tarjeta))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.blue.opacity(0.25)))
+    }
+
+    /// Todo el dinero del día, no solo los billetes.
+    private var porForma: some View {
+        let filas = Caja.porForma(abonos: cobros + pagos, gastos: gastosDia)
+        let entro = filas.reduce(Decimal(0)) { $0 + $1.entro }
+        let salio = filas.reduce(Decimal(0)) { $0 + $1.salio }
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Por forma de pago", systemImage: "creditcard.fill").font(.headline)
+            Divider()
+            ForEach(filas) { FilaDineroForma(fila: $0) }
+            Divider()
+            renglon("Entró en total", entro, .green)
+            renglon("Salió en total", salio, .red)
+            Text("Solo el efectivo está en el cajón. Lo demás se revisa en el banco.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tarjeta))
     }
 
     private func renglon(_ t: String, _ v: Decimal, _ color: Color) -> some View {
@@ -126,6 +161,11 @@ struct CajaView: View {
             List {
                 balanceDelDia
                     .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                porForma
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
 
@@ -159,7 +199,7 @@ struct CajaView: View {
                                 .contextMenu {
                                     if !cancelado {
                                         Button("Editar") { editarGasto = g }
-                                        Button("Cancelar gasto", role: .destructive) { Acciones.cancelar(g, ctx: ctx) }
+                                        Button("Cancelar gasto", role: .destructive) { porCancelar = .gasto(g) { Acciones.cancelar(g, ctx: ctx) } }
                                     }
                                 }
                         }
@@ -169,6 +209,7 @@ struct CajaView: View {
             .fondoApp()
             .navigationTitle("Caja")
             .tituloCompacto()
+            .botonAyuda("caja")
             .toolbar {
                 ToolbarItem(placement: .selectorFecha) { SelectorDia(dia: $dia) }
                 ToolbarItem(placement: .primaryAction) {
@@ -186,16 +227,23 @@ struct CajaView: View {
                 abonos.nsPredicate = Rango.dia(d)
                 gastos.nsPredicate = Rango.dia(d)
                 ventas.nsPredicate = Rango.dia(d)
-                fondo = Self.fondoGuardado(d)
+                cambiarDia(d)
             }
+            // Otro equipo cambió el fondo de este día.
+            .onChange(of: fondosDia.map { $0.monto.valor }) { _, _ in
+                if pendiente == nil { fondo = Caja.fondo(dia, ctx: ctx) }
+            }
+            .onDisappear(perform: escribirFondo)
             .onAppear {
-                fondo = Self.fondoGuardado(dia)
+                fondo = Caja.fondo(dia, ctx: ctx)
                 if nav.mostrarCierre { cierre = true; nav.mostrarCierre = false }
             }
             .onChange(of: nav.mostrarCierre) { _, m in
                 if m { dia = .now; cierre = true; nav.mostrarCierre = false }
             }
+            .onChange(of: cierre) { _, abre in if abre { escribirFondo() } }
             .sheet(isPresented: $cierre) { CierreDiaView(dia: dia) }
+            .siguiendoHoy($dia)
             .sheet(isPresented: $nuevoCobro) { AbonoFormView(tipo: .cliente) }
             .sheet(isPresented: $nuevoPago) { AbonoFormView(tipo: .proveedor) }
             .sheet(isPresented: $nuevoGasto) { GastoFormView(gasto: nil) }
@@ -203,6 +251,7 @@ struct CajaView: View {
                 AbonoFormView(tipo: a.direccion == "pago" ? .proveedor : .cliente, abono: a)
             }
             .sheet(item: $editarGasto) { GastoFormView(gasto: $0) }
+            .confirmaCancelacion($porCancelar)
         }
     }
 
@@ -220,7 +269,7 @@ struct CajaView: View {
                         .contextMenu {
                             if !cancelado {
                                 Button("Editar") { editarAbono = a }
-                                Button("Cancelar abono", role: .destructive) { Acciones.cancelar(a, ctx: ctx) }
+                                Button("Cancelar abono", role: .destructive) { porCancelar = .abono(a) { Acciones.cancelar(a, ctx: ctx) } }
                             }
                         }
                 }
@@ -236,5 +285,25 @@ struct CajaView: View {
         let f = FormaPago(rawValue: forma ?? "")?.titulo ?? "Efectivo"
         let hora = (fecha ?? .now).formatted(date: .omitted, time: .shortened)
         return "\(f) · \(hora) · \(quien ?? "—")"
+    }
+}
+
+/// Una forma de pago: cuánto quedó y, debajo, cuánto entró y salió.
+struct FilaDineroForma: View {
+    let fila: DineroForma
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: fila.forma.icono).foregroundStyle(.secondary).frame(width: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(fila.forma.titulo)
+                Text(fila.sinMovimiento ? "Sin movimiento" : "Entró \(fila.entro.dinero) · Salió \(fila.salio.dinero)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Text(fila.neto.dinero).font(.body.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(fila.sinMovimiento ? Color.secondary : (fila.neto < 0 ? Color.red : Color.primary))
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

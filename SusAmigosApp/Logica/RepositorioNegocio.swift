@@ -30,10 +30,12 @@ protocol RepositorioNegocio {
 
 /// Implementación sobre Core Data. El contexto sale de Persistence (incluye el modo demo).
 struct CoreDataRepositorio: RepositorioNegocio {
-    var contexto: NSManagedObjectContext { PersistenceController.shared.contextoActivo }
+    /// Solo para pruebas: otro contexto en lugar del activo.
+    var contextoFijo: NSManagedObjectContext? = nil
+    var contexto: NSManagedObjectContext { contextoFijo ?? PersistenceController.shared.contextoActivo }
 
     func guardar() throws {
-        if contexto.hasChanges { try contexto.save() }
+        try Guardado.guardar(contexto)
     }
 
     func eliminar(_ objeto: NSManagedObject) {
@@ -68,7 +70,7 @@ struct CoreDataRepositorio: RepositorioNegocio {
         let solicitud = Linea.fetchRequest()
         solicitud.predicate = NSPredicate(
             format: "producto == 'cuartoRes' AND ((venta != nil AND venta.estado != 'cancelada') OR (compra != nil AND compra.estado != 'cancelada'))")
-        return try contexto.fetch(solicitud)
+        return try contexto.fetch(solicitud).filter(\.vigente)
     }
 
     func contar<T: NSManagedObject>(_ solicitud: NSFetchRequest<T>) throws -> Int {
@@ -84,6 +86,13 @@ struct CoreDataRepositorio: RepositorioNegocio {
 
 private struct RepositorioKey: EnvironmentKey {
     static let defaultValue: any RepositorioNegocio = CoreDataRepositorio()
+}
+
+extension RepositorioNegocio {
+    /// nil si se guardó; si no, el motivo para mostrarlo en el formulario.
+    func errorAlGuardar() -> String? {
+        do { try guardar(); return nil } catch { return error.localizedDescription }
+    }
 }
 
 extension EnvironmentValues {

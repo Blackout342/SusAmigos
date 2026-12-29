@@ -51,7 +51,7 @@ enum Calculos {
         r.predicate = NSPredicate(format: "compra != nil AND compra.estado != 'cancelada' AND compra.fecha < %@", hasta as NSDate)
         var kilos: Decimal = 0
         var importe: Decimal = 0
-        for l in (try? ctx.fetch(r)) ?? [] where grupo.incluye(l.productoTipo) {
+        for l in (try? ctx.fetch(r)) ?? [] where grupo.incluye(l.productoTipo) && l.vigente {
             kilos += l.kilos.valor
             importe += l.importe.valor
         }
@@ -102,7 +102,7 @@ extension Calculos {
         let r = Linea.fetchRequest()
         r.predicate = NSPredicate(format: "producto == 'cuartoRes'")
         var total = 0
-        for l in (try? ctx.fetch(r)) ?? [] {
+        for l in (try? ctx.fetch(r)) ?? [] where l.vigente {
             if let c = l.compra, c.estado != Estado.cancelada { total += Int(l.cuartos) }
             if let v = l.venta, v.estado != Estado.cancelada { total -= Int(l.cuartos) }
         }
@@ -110,7 +110,35 @@ extension Calculos {
     }
 }
 
-/// Código fijo para el modo demostración de AccesoView.
-enum AccesoDemo {
-    static let codigo = "SUSAMIGOS"
+/// Contacto del desarrollador y fecha de la política.
+enum ContactoLegal {
+    static let correo = "jhernandezgonzalez253@gmail.com"
+    static let telefono = "4444332914"
+    static let desarrollador = "José Antonio Hernández González"
+    /// Si cambias esta fecha o el correo, actualiza también docs/privacidad.md.
+    static let actualizacion = "29 de diciembre de 2026"
+}
+
+/// Política de la app. La copia para App Store Connect está en docs/privacidad.md.
+enum PoliticaApp {
+    static let apartados: [(titulo: String, texto: String)] = [
+        ("Qué no hace la app",
+         "Sus Amigos no tiene servidores propios. No usa analíticas, publicidad ni rastreo. \(ContactoLegal.desarrollador), desarrollador de la app, no recibe los datos del negocio y no puede verlos."),
+        ("Dónde viven los datos",
+         "Los datos viven en el dispositivo y, cuando iCloud está activo, en el iCloud privado del Apple ID del dueño del negocio (CloudKit). Solo se comparten con las personas que el dueño invita. Apple los protege según su propia política de privacidad."),
+        ("Preguntar",
+         "El asistente Preguntar usa el modelo de Apple dentro de este dispositivo. Las preguntas no salen del equipo."),
+        ("Siri",
+         "Los atajos que leen o anotan datos del negocio solo responden con el dispositivo desbloqueado."),
+        ("Permisos",
+         "Face ID o Touch ID: para entrar sin volver a escribir el PIN, después de haberlo usado una vez en ese equipo. Fotos: para la foto de perfil y la foto del contacto. Notificaciones: para el aviso del cierre del día, y solo si la persona lo enciende."),
+        ("PIN",
+         "La app no guarda el PIN, solo una huella cifrada para comprobarlo. Esa huella no se incluye en los respaldos: al restaurar en otro equipo, cada persona crea su PIN."),
+        ("Respaldos",
+         "Los archivos JSON, CSV y PDF los genera quien usa la app, y esa persona decide con quién compartirlos. La copia automática se guarda en el equipo y en la carpeta que esa persona elija, por ejemplo en su iCloud Drive. Esos archivos se pueden leer sin PIN: guárdalos en un lugar de confianza o protégelos con un código en Ajustes → Respaldo."),
+        ("Cómo borrar todo",
+         "Borra la app. En el dispositivo del dueño, ve a Configuración → [Apple ID] → iCloud → Administrar almacenamiento → Sus Amigos → Eliminar datos. Si eres invitado, el dueño te quita el acceso en Ajustes → Usuarios → Invitaciones."),
+        ("Contacto",
+         "Correo: \(ContactoLegal.correo). Teléfono: \(ContactoLegal.telefono). Última actualización: \(ContactoLegal.actualizacion).")
+    ]
 }

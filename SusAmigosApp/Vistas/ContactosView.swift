@@ -15,6 +15,8 @@ struct ContactosView: View {
     @State private var busqueda = ""
     @State private var buscarAbierto = false
     @State private var mostrarNuevo = false
+    @State private var elegido: Contacto.ID?
+    @State private var abierto: Contacto?
     @State private var soloConDeuda = false
 
     init(tipo: TipoContacto) {
@@ -41,7 +43,9 @@ struct ContactosView: View {
             .fondoApp()
             .navigationTitle(tipo.plural)
             .tituloCompacto()
+            .botonAyuda(tipo == .cliente ? "clientes" : "proveedores")
             .navigationDestination(for: Contacto.self) { ContactoDetalleView(contacto: $0) }
+            .navigationDestination(item: $abierto) { ContactoDetalleView(contacto: $0) }
             .toolbar {
                 Menu {
                     Picker("Mostrar", selection: $soloConDeuda) {
@@ -79,16 +83,25 @@ struct ContactosView: View {
                 Resumen(titulo: tipo.plural, valor: "\(contactos.count)", color: .primary)
             }
             .padding(12)
-            Table(filtrados) {
-                TableColumn("Fecha") { c in
-                    NavigationLink(value: c) {
-                        Text(c.creadoEn?.formatted(date: .abbreviated, time: .omitted) ?? "—")
-                    }
+            Table(filtrados, selection: $elegido) {
+                TableColumn(tipo == .cliente ? "Cliente" : "Proveedor") { c in
+                    NavigationLink(value: c) { Text(c.nombre ?? "—") }
                 }
-                TableColumn(tipo == .cliente ? "Cliente" : "Proveedor") { Text($0.nombre ?? "—") }
-                TableColumn("Kilos") { _ in Text("—") }
-                TableColumn("Total") { _ in Text("—") }
-                TableColumn("Saldo") { Text($0.saldoEn(tipo).dinero) }
+                TableColumn("Teléfono") { Text($0.telefono?.isEmpty == false ? $0.telefono! : "—") }
+                TableColumn("Último movimiento") {
+                    Text($0.movimientosCronologicos.last { !$0.cancelado }?.fecha.formatted(date: .abbreviated, time: .omitted) ?? "—")
+                }
+                TableColumn(tipo == .cliente ? "Nos debe" : "Le debemos") { c in
+                    Text(c.saldoEn(tipo).dinero).monospacedDigit()
+                        .foregroundStyle(c.saldoEn(tipo) > 0 ? .red : .secondary)
+                }
+            }
+            .contextMenu(forSelectionType: Contacto.ID.self) { ids in
+                if let c = filtrados.first(where: { ids.contains($0.id) }) {
+                    Button("Ver \(c.nombre ?? "")") { abierto = c }
+                }
+            } primaryAction: { ids in
+                abierto = filtrados.first { ids.contains($0.id) }
             }
         }
     }
@@ -172,19 +185,25 @@ struct ContactoFila: View {
     }
 }
 
+/// Qué se abre desde la ficha de un contacto.
+enum AccionContacto: String, Identifiable {
+    case venta, compra, cobro, pago
+    var id: String { rawValue }
+}
+
 struct ContactoDetalleView: View {
     @ObservedObject var contacto: Contacto
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
     @State private var editar = false
-    @State private var nuevaNota = false
-    @State private var abonar = false
+    /// La acción va dentro de la hoja: así "Pagar" nunca abre "Cobrar".
+    @State private var accionNota: AccionContacto?
     @State private var estadoCuenta = false
     @State private var mensajeCobro = false
     @State private var editarAbono: Abono?
+    @State private var porCancelar: CancelacionPendiente?
     @State private var formato: FormatoPDF = .carta
     @State private var mostrarTodos = false
-    @State private var comoNota: TipoContacto = .cliente
 
     private var esCliente: Bool { !contacto.esAmbos && contacto.tipoContacto == .cliente }
     private var movimientos: [Movimiento] {
@@ -226,16 +245,16 @@ struct ContactoDetalleView: View {
                 }
                 if contacto.esAmbos {
                     HStack(spacing: 8) {
-                        Accion(titulo: "Venderle", icono: "cart.badge.plus") { comoNota = .cliente; nuevaNota = true }
-                        Accion(titulo: "Comprarle", icono: "shippingbox") { comoNota = .proveedor; nuevaNota = true }
-                        Accion(titulo: "Cobrar", icono: "arrow.down.circle") { comoNota = .cliente; abonar = true }
-                        Accion(titulo: "Pagar", icono: "arrow.up.circle") { comoNota = .proveedor; abonar = true }
+                        Accion(titulo: "Venderle", icono: "cart.badge.plus") { accionNota = .venta }
+                        Accion(titulo: "Comprarle", icono: "shippingbox") { accionNota = .compra }
+                        Accion(titulo: "Cobrar", icono: "arrow.down.circle") { accionNota = .cobro }
+                        Accion(titulo: "Pagar", icono: "arrow.up.circle") { accionNota = .pago }
                     }
                 }
                 HStack(spacing: 8) {
                     if !contacto.esAmbos {
-                        Accion(titulo: esCliente ? "Nueva venta" : "Nueva compra", icono: esCliente ? "cart.badge.plus" : "shippingbox") { comoNota = contacto.tipoContacto; nuevaNota = true }
-                        Accion(titulo: esCliente ? "Cobrar" : "Pagar", icono: "banknote") { comoNota = contacto.tipoContacto; abonar = true }
+                        Accion(titulo: esCliente ? "Nueva venta" : "Nueva compra", icono: esCliente ? "cart.badge.plus" : "shippingbox") { accionNota = esCliente ? .venta : .compra }
+                        Accion(titulo: esCliente ? "Cobrar" : "Pagar", icono: "banknote") { accionNota = esCliente ? .cobro : .pago }
                     }
                     Accion(titulo: "Estado de cuenta", icono: "doc.text") { estadoCuenta = true }
                     if (esCliente || contacto.esAmbos) && contacto.saldo > 0 {
@@ -280,13 +299,17 @@ struct ContactoDetalleView: View {
         .navigationDestination(for: Compra.self) { CompraDetalleView(compra: $0) }
         .toolbar { Button("Editar") { editar = true } }
         .sheet(isPresented: $editar) { ContactoFormView(tipo: contacto.tipoContacto, contacto: contacto) }
-        .sheet(isPresented: $nuevaNota) {
-            if comoNota == .cliente { VentaFormView(venta: nil, clienteInicial: contacto) }
-            else { CompraFormView(compra: nil, proveedorInicial: contacto) }
+        .sheet(item: $accionNota) { accion in
+            switch accion {
+            case .venta: VentaFormView(venta: nil, clienteInicial: contacto)
+            case .compra: CompraFormView(compra: nil, proveedorInicial: contacto)
+            case .cobro: AbonoFormView(tipo: .cliente, contactoInicial: contacto)
+            case .pago: AbonoFormView(tipo: .proveedor, contactoInicial: contacto)
+            }
         }
-        .sheet(isPresented: $abonar) { AbonoFormView(tipo: comoNota, contactoInicial: contacto) }
         .sheet(item: $editarAbono) { a in AbonoFormView(tipo: a.direccion == "pago" ? .proveedor : .cliente, abono: a) }
         .sheet(isPresented: $mensajeCobro) { MensajeCobroView(contacto: contacto) }
+        .confirmaCancelacion($porCancelar)
         .sheet(isPresented: $estadoCuenta) {
             let hasta = Date()
             let desde = Calendar.current.date(byAdding: .month, value: -2, to: hasta) ?? hasta
@@ -307,10 +330,10 @@ struct ContactoDetalleView: View {
             if let a = m.objeto as? Abono, !m.cancelado {
                 fila.contextMenu {
                     Button("Editar abono") { editarAbono = a }
-                    Button("Cancelar abono", role: .destructive) { Acciones.cancelar(a, ctx: ctx) }
+                    Button("Cancelar abono", role: .destructive) { porCancelar = .abono(a) { Acciones.cancelar(a, ctx: ctx) } }
                 }
                 .swipeActions {
-                    Button("Cancelar", role: .destructive) { Acciones.cancelar(a, ctx: ctx) }
+                    Button("Cancelar") { porCancelar = .abono(a) { Acciones.cancelar(a, ctx: ctx) } }.tint(.red)
                 }
             } else {
                 fila
@@ -378,6 +401,8 @@ struct ContactoFormView: View {
     let contacto: Contacto?
     var nombreInicial = ""
     var telefonoInicial = ""
+    /// Se llama solo si el guardado sí se escribió. Desde otras pantallas queda en nil.
+    var alGuardar: ((NSManagedObject) -> Void)? = nil
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
@@ -393,8 +418,8 @@ struct ContactoFormView: View {
     @State private var notas = ""
     @State private var foto: Data?
     @State private var fotoItem: PhotosPickerItem?
-    @State private var ambos = false
-    private var otroTipo: String { tipo == .cliente ? "proveedor" : "cliente" }
+    @State private var errorGuardar: String?
+    @State private var guardada = false
 
     var body: some View {
         NavigationStack {
@@ -451,6 +476,7 @@ struct ContactoFormView: View {
                 }
             }
             .onAppear(perform: cargar)
+            .alertaGuardado($errorGuardar)
             .onChange(of: fotoItem) { _, item in
                 Task {
                     if let data = try? await item?.loadTransferable(type: Data.self) {
@@ -471,10 +497,10 @@ struct ContactoFormView: View {
         telefono = c.telefono ?? ""; telefono2 = c.telefono2 ?? ""
         correo = c.correo ?? ""; direccion = c.direccion ?? ""; ciudad = c.ciudad ?? ""
         limite = c.limiteCredito.valor; notas = c.notas ?? ""; foto = c.foto
-        ambos = c.esAmbos
     }
 
     private func guardar() {
+        guard !guardada else { return }
         let limpio = nombre.trimmingCharacters(in: .whitespaces)
         let c: Contacto
         if let existente = contacto {
@@ -491,9 +517,10 @@ struct ContactoFormView: View {
         c.nombre = limpio; c.negocio = negocio; c.telefono = telefono; c.telefono2 = telefono2
         c.correo = correo; c.direccion = direccion; c.ciudad = ciudad
         c.limiteCredito = NSDecimalNumber(decimal: limite); c.notas = notas; c.foto = foto
-        if ambos { c.tipo = Contacto.ambos }
-        else if c.esAmbos { c.tipo = tipo.rawValue }
-        try? repo.guardar()
+        if let motivo = repo.errorAlGuardar() { errorGuardar = motivo; return }
+        guardada = true
+        alGuardar?(c)
+        AvisoBreve.shared.mostrar("✓ \(tipo.titulo) guardado")
         dismiss()
     }
 
@@ -502,7 +529,7 @@ struct ContactoFormView: View {
         c.activo = false
         Registro.anotar(ctx, accion: "canceló", entidad: "Contacto", referencia: c.id,
                         detalle: "Desactivó \(tipo.titulo.lowercased()) \(c.nombre ?? "")")
-        try? repo.guardar()
+        if let motivo = repo.errorAlGuardar() { errorGuardar = motivo; return }
         dismiss()
     }
 }
@@ -537,7 +564,7 @@ struct SelectorContacto: View {
         NavigationStack {
             // Selección nativa de lista: funciona con clic, con teclado (flechas + Enter) y en iPhone con toque.
             List(filtrados, id: \.objectID, selection: $elegido) { c in
-                ContactoFila(contacto: c)
+                ContactoFila(contacto: c, como: tipo)
                     .contentShape(Rectangle())
                     .onTapGesture { elegir(c) }
             }

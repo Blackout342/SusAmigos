@@ -1,6 +1,6 @@
 //
 //  CompraFormView.swift
-//  GENERADO a partir de VentaFormView (misma mecánica para compras a proveedores).
+//  Captura de una compra a proveedor, con la misma mecánica que la venta.
 //
 
 import SwiftUI
@@ -11,6 +11,8 @@ struct CompraFormView: View {
     var proveedorInicial: Contacto? = nil
     /// Renglones ya llenados (por ejemplo, los que preparó el asistente).
     var renglonesIniciales: [RenglonBorrador] = []
+    /// Se llama solo si el guardado sí se escribió. Desde otras pantallas queda en nil.
+    var alGuardar: ((NSManagedObject) -> Void)? = nil
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
@@ -19,6 +21,11 @@ struct CompraFormView: View {
     @State private var fecha = Date()
     @State private var renglones: [RenglonBorrador] = []
     @State private var notas = ""
+    @State private var forma: FormaPago = .efectivo
+    @State private var confirmarSobra = false
+    @State private var errorGuardar: String?
+    @State private var guardada = false
+    @State private var versionLeida: Int64?
     @State private var elegirCliente = false
     @State private var pago: Decimal = 0
     @State private var otraDespues = false
@@ -29,10 +36,22 @@ struct CompraFormView: View {
     private var totalKilos: Decimal { renglones.reduce(0) { $0 + $1.kilos } }
     private var totalCuartos: Int { renglones.filter { $0.producto.usaCuartos }.reduce(0) { $0 + $1.cuartos } }
     private var valida: Bool {
-        cliente != nil && !renglones.isEmpty && renglones.allSatisfy {
+        cliente != nil && pago >= 0 && !renglones.isEmpty && renglones.allSatisfy {
             $0.kilos > 0 && $0.precioKilo > 0
                 && ($0.producto != .otro || !$0.nombreOtro.trimmingCharacters(in: .whitespaces).isEmpty)
         }
+    }
+
+    private var pagoAnterior: Decimal {
+        guard let c = compra else { return 0 }
+        return PagosNota.suma(PagosNota.activos(c))
+    }
+
+    /// Lo que le quedaríamos a deber al proveedor después de guardar.
+    private var quedaria: Decimal {
+        guard let c = cliente else { return 0 }
+        let propia = compra?.proveedor == c
+        return c.saldoEn(.proveedor) + total - pago - (propia ? (compra?.total.valor ?? 0) - pagoAnterior : 0)
     }
 
     var body: some View {
@@ -49,11 +68,6 @@ struct CompraFormView: View {
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
                         encabezado
-                        if let aviso = avisoCredito {
-                            Label(aviso, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption).foregroundStyle(.orange)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
                         botonesAgregar
                         ForEach($renglones) { $r in
                             RenglonCard(renglon: $r, numero: (renglones.firstIndex(of: r) ?? 0) + 1,
@@ -65,8 +79,13 @@ struct CompraFormView: View {
                             Text("Agrega un renglón con los botones de arriba")
                                 .font(.callout).foregroundStyle(.secondary).padding(.vertical, 20)
                         }
-                        TextField("Notas (opcional)", text: $notas, axis: .vertical)
+                        SelectorFormaPago(forma: $forma)
+                        TextField("Comentarios", text: $notas, axis: .vertical)
+                            .lineLimit(1...4)
                             .textFieldStyle(.roundedBorder)
+                        ResumenPagoNota(total: total, pago: pago, saldoDespues: quedaria,
+                                        saldoTitulo: "Le quedamos a deber en total",
+                                        hayContacto: cliente != nil)
                     }
                     .padding(12)
             }
@@ -78,6 +97,13 @@ struct CompraFormView: View {
             }
             .sheet(isPresented: $elegirCliente) { SelectorContacto(tipo: .proveedor, seleccion: $cliente) }
             .onAppear(perform: cargar)
+            .alertaGuardado($errorGuardar)
+            .confirmationDialog("Pago mayor al total", isPresented: $confirmarSobra) {
+                Button("Guardar") { commit() }
+                Button("Volver", role: .cancel) {}
+            } message: {
+                Text("Pagamos más que el total: la diferencia (\((pago - total).dinero)) queda a nuestro favor")
+            }
             .onChange(of: cliente) { _, nuevo in
                 // Precio sugerido: el último que se le dio a este cliente.
                 guard let c = nuevo, Preferencia.bool(Pref.sugerirPrecio) else { return }
@@ -87,17 +113,10 @@ struct CompraFormView: View {
             }
         }
         .formularioCentrado()
-        .tamanoMac(560, 540)
+        .tamanoMac(600, 720)
     }
 
     // MARK: - Partes
-
-    private var avisoCredito: String? {
-        guard let c = cliente, c.limiteCredito.valor > 0, false else { return nil }
-        let quedaria = c.saldo + total - pago - (compra?.total.valor ?? 0)
-        guard quedaria > c.limiteCredito.valor else { return nil }
-        return "Con esta nota quedaría en \(quedaria.dinero); su límite es \(c.limiteCredito.valor.dinero)"
-    }
 
     private var encabezado: some View {
         ViewThatFits(in: .horizontal) {
@@ -119,8 +138,9 @@ struct CompraFormView: View {
                     Avatar(foto: c.foto, nombre: c.nombre ?? "", tam: 34)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(c.nombre ?? "").font(.headline)
-                        Text("Le debemos \(c.saldo.dinero)").font(.caption)
-                            .foregroundStyle(c.saldo > 0 ? .red : .secondary)
+                        Text(c.saldoEn(.proveedor) < 0 ? "Nos debe \((-c.saldoEn(.proveedor)).dinero)" : "Le debemos \(c.saldoEn(.proveedor).dinero)")
+                            .font(.caption)
+                            .foregroundStyle(c.saldoEn(.proveedor) > 0 ? .red : .secondary)
                     }
                 } else {
                     Image(systemName: "person.crop.circle.badge.plus").font(.title2)
@@ -176,37 +196,33 @@ struct CompraFormView: View {
         }
     }
 
-    @ViewBuilder
     private var campoPago: some View {
-        if compra == nil {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Pagamos").font(.caption).foregroundStyle(.secondary)
-                    Button("Todo") { pago = total }
-                        .font(.caption).buttonStyle(.borderless)
-                        .disabled(total <= 0)
-                }
-                HStack(spacing: 2) {
-                    Text("$").foregroundStyle(.secondary)
-                    CampoDecimal(valor: $pago)
-                        .textFieldStyle(.plain)
-                        .font(.body.monospacedDigit())
-                        .frame(width: 90)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                }
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text("Pagamos").font(.caption).foregroundStyle(.secondary)
+                Button("Todo") { pago = total }
+                    .font(.caption).buttonStyle(.borderless)
+                    .disabled(total <= 0)
             }
+            HStack(spacing: 2) {
+                Text("$").foregroundStyle(.secondary)
+                CampoDecimal(valor: $pago)
+                    .textFieldStyle(.plain)
+                    .font(.body.monospacedDigit())
+                    .frame(width: 90)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
         }
     }
-
 
     /// Botones de guardar. `ancho`: en el teléfono ocupan todo el ancho, con el mismo tamaño.
     private func botonesGuardar(ancho: Bool) -> some View {
         HStack(spacing: 10) {
-            if compra == nil && !ancho {   // solo en Mac/iPad
+            if compra == nil && !ancho && alGuardar == nil {   // solo en Mac/iPad; desde Preguntar es una sola nota
                 // Para capturar muchas notas seguidas: guarda y deja el formulario listo para la siguiente.
                 Button { otraDespues = true; guardar() } label: {
                     Text("Guardar y otra")
@@ -278,83 +294,46 @@ struct CompraFormView: View {
             return
         }
         cliente = v.proveedor
+        versionLeida = v.versionRegistro
         fecha = v.fecha ?? .now
         notas = v.notas ?? ""
-        renglones = ((v.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
+        let ligados = PagosNota.activos(v)
+        pago = PagosNota.suma(ligados)
+        forma = PagosNota.forma(ligados, respaldo: v.formaPago)
+        renglones = v.lineasArray.sorted { $0.orden < $1.orden }.map(\.borrador)
     }
 
     private func guardar() {
         guard valida else { return }
+        if pago > total { confirmarSobra = true; return }
+        commit()
+    }
+
+    private func commit() {
+        guard !guardada, let c = cliente else { return }
+        let datos = DatosNota(contacto: c, fecha: fecha, renglones: renglones, notas: notas, pago: pago, forma: forma, versionLeida: versionLeida)
         let v: Compra
-        var antes = ""
-        if let existente = compra {
-            v = existente
-            let viejos = ((existente.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
-            antes = "\(existente.total.valor.dinero) [\(resumenRenglones(viejos))]"
-            for l in (existente.lineas as? Set<Linea>) ?? [] { repo.eliminar(l) }
-            v.estado = Estado.editada
-            v.modificadoPor = UsuarioActual.nombre
-            v.modificadoEn = .now
-        } else {
-            v = repo.nuevaCompra()
-            v.id = UUID()
-            v.folio = Folios.siguiente("Compra", ctx: ctx)
-            v.estado = Estado.activa
-            v.creadoPor = UsuarioActual.nombre
-            v.creadoEn = .now
+        do {
+            v = try OperacionesNota.guardar(compra: compra, datos, repo: repo)
+        } catch {
+            errorGuardar = error.localizedDescription
+            return
         }
-        v.proveedor = cliente
-        v.fecha = fecha
-        v.notas = notas
-        v.total = NSDecimalNumber(decimal: total)
-
-        for (i, r) in renglones.enumerated() {
-            let l = repo.nuevaLinea()
-            l.id = UUID()
-            l.orden = Int16(i)
-            l.producto = r.productoGuardado
-            l.cuartos = r.producto.usaCuartos ? Int16(r.cuartos) : 0
-            l.kilos = NSDecimalNumber(decimal: r.kilos)
-            l.precioKilo = NSDecimalNumber(decimal: r.precioKilo)
-            l.importe = NSDecimalNumber(decimal: r.importe)
-            l.compra = v
-        }
-
-        let despues = "\(total.dinero) [\(resumenRenglones(renglones))]"
-        if compra == nil {
-            Registro.anotar(ctx, accion: "creó", entidad: "Compra", referencia: v.id, folio: v.folio,
-                            detalle: "Compra a \(cliente?.nombre ?? ""): \(despues)")
-            if pago > 0, let c = cliente {
-                let a = repo.nuevoAbono()
-                a.id = UUID()
-                a.contacto = c
-                a.monto = NSDecimalNumber(decimal: pago)
-                a.direccion = "pago"
-                a.formaPago = FormaPago.efectivo.rawValue
-                a.fecha = fecha
-                a.notas = "Pago en compra folio \(v.folioTexto)"
-                a.estado = Estado.activa
-                a.creadoPor = UsuarioActual.nombre
-                a.creadoEn = .now
-                Registro.anotar(ctx, accion: "creó", entidad: "Abono", referencia: a.id, folio: v.folio,
-                                detalle: "Pago al momento a \(c.nombre ?? ""): \(pago.dinero)")
-            }
-        } else {
-            Registro.anotar(ctx, accion: "editó", entidad: "Compra", referencia: v.id, folio: v.folio,
-                            detalle: "Antes: \(antes) → Después: \(despues)")
-        }
-        try? repo.guardar()
-        if otraDespues && compra == nil {
-            aviso = "Folio \(v.folioTexto) guardado · \(total.dinero)"
+        alGuardar?(v)
+        AvisoBreve.shared.mostrar("✓ Compra guardada")
+        if otraDespues && compra == nil && alGuardar == nil {
+            aviso = "Folio \(v.folioTexto) guardado · \(v.total.valor.dinero)"
             cliente = nil
             renglones = []
             notas = ""
             pago = 0
+            forma = .efectivo
+            fecha = .now
             agregar(.cuartoRes)
             elegirCliente = Preferencia.bool(Pref.abrirCliente)
         } else {
+            guardada = true
             dismiss()
         }
     }
 }
-

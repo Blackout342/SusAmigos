@@ -7,6 +7,7 @@ import SwiftUI
 import CoreData
 
 struct PreguntarView: View {
+    @Environment(\.repositorio) private var repo
     @State private var chat = ChatAsistente()
     @State private var texto = ""
     @FocusState private var enfocado: Bool
@@ -17,6 +18,9 @@ struct PreguntarView: View {
     @State private var gastoPorRevisar: BorradorGasto?
     @State private var compraPorRevisar: BorradorCompra?
     @State private var contactoPorRevisar: BorradorContacto?
+    @State private var verGuardado: ReferenciaDetalle?
+    /// Sube al cerrar el detalle, para que la tarjeta vuelva a mirar si cancelaron la nota.
+    @State private var revisionDetalle = 0
 
     @FetchRequest(sortDescriptors: [SortDescriptor(\Contacto.nombre)],
                   predicate: Contacto.predicado(.cliente))
@@ -103,21 +107,61 @@ struct PreguntarView: View {
                 HojaConFormato(titulo: d.titulo, reporte: d.reporte, formatoInicial: d.formato)
             }
             .sheet(item: $mensajePara) { MensajeCobroView(contacto: $0) }
-            .sheet(item: $gastoPorRevisar) { GastoFormView(gasto: nil, inicial: $0) }
+            .sheet(item: $gastoPorRevisar) { b in
+                GastoFormView(gasto: nil, inicial: b, alGuardar: { obj in
+                    guard let g = obj as? Gasto else { return }
+                    let concepto = (g.concepto?.isEmpty == false ? g.concepto! : CategoriaGasto(rawValue: g.categoria ?? "")?.titulo ?? "gasto")
+                    let resumen = "Gasto · \(concepto) · \(g.monto.valor.dinero)"
+                    cerrarBorrador(b.id, folio: nil, resumen: resumen, objeto: g,
+                                   frase: "Listo, guardé el gasto de \(concepto.lowercased()) por \(g.monto.valor.dinero).")
+                    gastoPorRevisar = nil
+                })
+            }
             .sheet(item: $compraPorRevisar) { b in
-                CompraFormView(compra: nil, proveedorInicial: b.proveedor, renglonesIniciales: b.renglones)
+                CompraFormView(compra: nil, proveedorInicial: b.proveedor, renglonesIniciales: b.renglones, alGuardar: { obj in
+                    guard let c = obj as? Compra else { return }
+                    let nombre = c.proveedor?.nombre ?? "sin proveedor"
+                    let resumen = "Compra folio \(c.folioTexto) · \(nombre) · \(c.total.valor.dinero)"
+                    cerrarBorrador(b.id, folio: c.folioTexto, resumen: resumen, objeto: c,
+                                   frase: "Listo, guardé la compra folio \(c.folioTexto) a \(nombre) por \(c.total.valor.dinero).\(deuda(c.proveedor, comoCliente: false))")
+                    compraPorRevisar = nil
+                })
             }
             .sheet(item: $contactoPorRevisar) { b in
-                ContactoFormView(tipo: b.tipo, contacto: nil, nombreInicial: b.nombre, telefonoInicial: b.telefono)
+                ContactoFormView(tipo: b.tipo, contacto: nil, nombreInicial: b.nombre, telefonoInicial: b.telefono, alGuardar: { obj in
+                    guard let c = obj as? Contacto else { return }
+                    let nombre = c.nombre ?? b.nombre
+                    let resumen = "\(b.tipo.titulo) · \(nombre)"
+                    cerrarBorrador(b.id, folio: nil, resumen: resumen, objeto: c,
+                                   frase: "Listo, guardé el \(b.tipo.titulo.lowercased()) \(nombre).")
+                    contactoPorRevisar = nil
+                })
             }
             .sheet(item: $abonoPorRevisar) { b in
-                AbonoFormView(tipo: b.tipo, contactoInicial: b.contacto, montoInicial: b.monto, formaInicial: b.forma)
+                AbonoFormView(tipo: b.tipo, contactoInicial: b.contacto, montoInicial: b.monto, formaInicial: b.forma, alGuardar: { obj in
+                    guard let a = obj as? Abono else { return }
+                    let nombre = a.contacto?.nombre ?? ""
+                    let resumen = "\(b.tipo == .cliente ? "Abono" : "Pago") · \(nombre) · \(a.monto.valor.dinero)"
+                    let verbo = b.tipo == .cliente ? "el abono de \(a.monto.valor.dinero) de \(nombre)" : "el pago de \(a.monto.valor.dinero) a \(nombre)"
+                    cerrarBorrador(b.id, folio: nil, resumen: resumen, objeto: a,
+                                   frase: "Listo, guardé \(verbo).\(deuda(a.contacto, comoCliente: b.tipo == .cliente))")
+                    abonoPorRevisar = nil
+                })
             }
             .sheet(item: $ventaPorRevisar) { b in
-                VentaFormView(venta: nil, clienteInicial: b.cliente, renglonesIniciales: b.renglones)
+                VentaFormView(venta: nil, clienteInicial: b.cliente, renglonesIniciales: b.renglones, alGuardar: { obj in
+                    guard let v = obj as? Venta else { return }
+                    let nombre = v.cliente?.nombre ?? "sin cliente"
+                    let resumen = "Venta folio \(v.folioTexto) · \(nombre) · \(v.total.valor.dinero)"
+                    cerrarBorrador(b.id, folio: v.folioTexto, resumen: resumen, objeto: v,
+                                   frase: "Listo, guardé la venta folio \(v.folioTexto) a \(nombre) por \(v.total.valor.dinero).\(deuda(v.cliente, comoCliente: true))")
+                    ventaPorRevisar = nil
+                })
             }
+            .sheet(item: $verGuardado, onDismiss: { revisionDetalle += 1 }) { DetalleGuardado(objectID: $0.objectID) }
             .navigationTitle("Preguntar")
             .tituloCompacto()
+            .botonAyuda("preguntar")
             .toolbar {
                 if !chat.mensajes.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -232,73 +276,87 @@ struct PreguntarView: View {
                 .buttonStyle(.borderedProminent)
                 .padding(.leading, 4)
         case .gasto(let b):
-            TarjetaBorrador(icono: b.categoria.icono, color: b.categoria.color,
-                            titulo: b.concepto.isEmpty ? "Gasto de \(b.categoria.titulo.lowercased())" : b.concepto,
-                            subtitulo: "Gasto sin guardar · \(b.forma.titulo)", monto: b.monto.dinero) {
-                gastoPorRevisar = b
-            }
+            tarjeta(id: b.id, inicial: b.estado, icono: b.categoria.icono, color: b.categoria.color,
+                    titulo: b.concepto.isEmpty ? "Gasto de \(b.categoria.titulo.lowercased())" : b.concepto,
+                    subtitulo: "Gasto sin guardar · \(b.forma.titulo)", monto: b.monto.dinero,
+                    etiqueta: "Gasto") { gastoPorRevisar = b }
         case .compra(let b):
-            TarjetaBorrador(icono: "shippingbox.fill", color: .orange,
-                            titulo: b.proveedor?.nombre ?? "Elegir proveedor",
-                            subtitulo: "Compra sin guardar · " + b.renglones.map(\.descripcion).joined(separator: "; "),
-                            monto: b.total.dinero) {
-                compraPorRevisar = b
-            }
+            tarjeta(id: b.id, inicial: b.estado, icono: "shippingbox.fill", color: .orange,
+                    titulo: b.proveedor?.nombre ?? "Elegir proveedor",
+                    subtitulo: "Compra sin guardar · " + b.renglones.map(\.descripcion).joined(separator: "; "),
+                    monto: b.total.dinero, etiqueta: "Compra", femenino: true) { compraPorRevisar = b }
         case .contacto(let b):
-            TarjetaBorrador(icono: b.tipo == .cliente ? "person.crop.circle.badge.plus" : "truck.box.badge.clock",
-                            color: .blue, titulo: b.nombre,
-                            subtitulo: "\(b.tipo.titulo) nuevo sin guardar\(b.telefono.isEmpty ? "" : " · tel. \(b.telefono)")",
-                            monto: "") {
-                contactoPorRevisar = b
-            }
+            tarjeta(id: b.id, inicial: b.estado,
+                    icono: b.tipo == .cliente ? "person.crop.circle.badge.plus" : "truck.box.badge.clock",
+                    color: .blue, titulo: b.nombre,
+                    subtitulo: "\(b.tipo.titulo) nuevo sin guardar\(b.telefono.isEmpty ? "" : " · tel. \(b.telefono)")",
+                    monto: "", etiqueta: b.tipo.titulo) { contactoPorRevisar = b }
         case .abono(let b):
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Avatar(foto: b.contacto.foto, nombre: b.contacto.nombre ?? "", tam: 32)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(b.contacto.nombre ?? "").font(.headline)
-                        Text(b.tipo == .cliente ? "Abono sin guardar · \(b.forma.titulo)" : "Pago a proveedor sin guardar · \(b.forma.titulo)")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    Spacer()
-                    Text(b.monto.dinero).font(.headline).monospacedDigit()
-                        .foregroundStyle(b.tipo == .cliente ? .green : .orange)
-                }
-                Button { abonoPorRevisar = b } label: {
-                    Label("Revisar y guardar", systemImage: "banknote")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.tarjeta))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.orange.opacity(0.35)))
-            .padding(.trailing, 40)
+            tarjeta(id: b.id, inicial: b.estado, icono: "banknote", color: b.tipo == .cliente ? .green : .orange,
+                    titulo: b.contacto.nombre ?? "",
+                    subtitulo: b.tipo == .cliente ? "Abono sin guardar · \(b.forma.titulo)" : "Pago a proveedor sin guardar · \(b.forma.titulo)",
+                    monto: b.monto.dinero, etiqueta: b.tipo == .cliente ? "Abono" : "Pago",
+                    avatar: (b.contacto.foto, b.contacto.nombre ?? "")) { abonoPorRevisar = b }
         case .venta(let b):
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Avatar(foto: b.cliente?.foto, nombre: b.cliente?.nombre ?? "?", tam: 32)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(b.cliente?.nombre ?? "Elegir cliente").font(.headline)
-                        Text("Venta sin guardar").font(.caption).foregroundStyle(.orange)
-                    }
-                    Spacer()
-                    Text(b.total.dinero).font(.headline).monospacedDigit()
-                }
-                ForEach(b.renglones) { r in
-                    Text("• " + r.descripcion).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Button { ventaPorRevisar = b } label: {
-                    Label("Revisar y guardar", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.tarjeta))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.orange.opacity(0.35)))
-            .padding(.trailing, 40)
+            tarjeta(id: b.id, inicial: b.estado, icono: "cart.fill", color: .blue,
+                    titulo: b.cliente?.nombre ?? "Elegir cliente",
+                    subtitulo: "Venta sin guardar", monto: b.total.dinero,
+                    etiqueta: "Venta", femenino: true, puedeImprimir: true,
+                    renglones: b.renglones.map(\.descripcion),
+                    avatar: (b.cliente?.foto, b.cliente?.nombre ?? "?")) { ventaPorRevisar = b }
         }
+    }
+
+    /// Marca la tarjeta, escribe el mensaje y cierra. Si ya estaba guardada, no abre otra vez el formulario.
+    private func cerrarBorrador(_ id: UUID, folio: String?, resumen: String, objeto: NSManagedObject, frase: String) {
+        guard chat.estado(de: id) != .descartado else { return }
+        withAnimation(.spring(duration: 0.35)) {
+            chat.marcarGuardado(id, folio: folio, resumen: resumen, objeto: objeto)
+        }
+        chat.confirmar(frase)
+    }
+
+    /// Saldo del contacto del lado que corresponde: cliente nos debe, proveedor le debemos.
+    private func deuda(_ c: Contacto?, comoCliente: Bool) -> String {
+        guard let c else { return "" }
+        let s = c.saldoComo(comoCliente ? .cliente : .proveedor)
+        if s > 0 { return comoCliente ? " Queda a deber \(s.dinero)." : " Le quedamos a deber \(s.dinero)." }
+        if s < 0 { return " Queda a su favor \((-s).dinero)." }
+        return " Queda en ceros."
+    }
+
+    private func abrirSiPendiente(_ id: UUID, inicial: EstadoBorrador, _ abrir: () -> Void) {
+        // Cerrar el formulario sin Guardar no cambia el estado: sigue .pendiente y se puede reabrir.
+        guard case .pendiente = chat.estado(de: id, inicial: inicial) else { return }
+        abrir()
+    }
+
+    private func tarjeta(id: UUID, inicial: EstadoBorrador, icono: String, color: Color,
+                         titulo: String, subtitulo: String, monto: String, etiqueta: String,
+                         femenino: Bool = false, puedeImprimir: Bool = false, renglones: [String] = [],
+                         avatar: (Data?, String)? = nil, abrir: @escaping () -> Void) -> some View {
+        let estado = chat.estado(de: id, inicial: inicial)
+        return TarjetaBorrador(icono: icono, color: color, titulo: titulo, subtitulo: subtitulo,
+                               monto: monto, renglones: renglones, avatar: avatar, estado: estado,
+                               etiqueta: etiqueta, femenino: femenino, puedeImprimir: puedeImprimir,
+                               revision: revisionDetalle,
+                               revisar: { abrirSiPendiente(id, inicial: inicial, abrir) },
+                               descartar: {
+                                   withAnimation(.spring(duration: 0.35)) { chat.descartarBorrador(id) }
+                               },
+                               ver: {
+                                   if case .guardado(_, _, let oid) = estado { verGuardado = ReferenciaDetalle(objectID: oid) }
+                               },
+                               imprimir: {
+                                   if case .guardado(_, _, let oid) = estado { imprimirTicket(oid) }
+                               })
+    }
+
+    private func imprimirTicket(_ id: NSManagedObjectID) {
+        guard let obj = try? repo.contexto.existingObject(with: id), let v = obj as? Venta else { return }
+        let datos = GeneradorPDF.generar(Reportes.ticket(v), formato: .ticket,
+                                         negocio: PersistenceController.shared.nombreVisible)
+        Impresora.imprimir(datos, nombre: "Venta \(v.folioTexto)", formato: .ticket)
     }
 
     private func enviar(_ s: String) {
@@ -438,35 +496,180 @@ struct CapsulaBusqueda: ViewModifier {
     }
 }
 
-/// Tarjeta genérica de "algo preparado por el asistente, sin guardar".
+/// Identidad para abrir el detalle de lo que ya se guardó desde una tarjeta.
+struct ReferenciaDetalle: Identifiable {
+    let objectID: NSManagedObjectID
+    var id: NSManagedObjectID { objectID }
+}
+
+/// Tarjeta de un borrador del asistente. Cambia al guardarse o al descartarse.
 private struct TarjetaBorrador: View {
+    @Environment(\.repositorio) private var repo
+    @Environment(\.scenePhase) private var fase
+    @State private var nav = Navegacion.shared
     let icono: String
     let color: Color
     let titulo: String
     let subtitulo: String
     let monto: String
+    var renglones: [String] = []
+    var avatar: (Data?, String)? = nil
+    let estado: EstadoBorrador
+    let etiqueta: String
+    var femenino = false
+    var puedeImprimir = false
+    var revision = 0
     let revisar: () -> Void
+    let descartar: () -> Void
+    let ver: () -> Void
+    let imprimir: () -> Void
+
+    @State private var cancelada = false
+
+    private var linea: String {
+        switch estado {
+        case .pendiente: subtitulo
+        case .descartado: "Descartado"
+        case .guardado: estado.linea(etiqueta: etiqueta, femenino: femenino, cancelada: cancelada)
+        }
+    }
+
+    private var borde: Color {
+        switch estado {
+        case .pendiente: .orange.opacity(0.35)
+        case .guardado: cancelada ? Color.secondary.opacity(0.35) : .green
+        case .descartado: Color.secondary.opacity(0.2)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: icono).font(.title3).foregroundStyle(color)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(color.opacity(0.12)))
+                if let avatar {
+                    Avatar(foto: avatar.0, nombre: avatar.1, tam: 32)
+                } else {
+                    Image(systemName: icono).font(.title3).foregroundStyle(color)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(color.opacity(0.12)))
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(titulo).font(.headline).lineLimit(1)
-                    Text(subtitulo).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                    Text(linea)
+                        .font(.caption)
+                        .foregroundStyle(colorLinea)
+                        .lineLimit(2)
+                        .contentTransition(.opacity)
                 }
                 Spacer()
+                if case .guardado = estado, !cancelada {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
                 if !monto.isEmpty { Text(monto).font(.headline).monospacedDigit() }
             }
-            Button(action: revisar) {
-                Label("Revisar y guardar", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+            if case .pendiente = estado {
+                ForEach(renglones, id: \.self) { r in
+                    Text("• " + r).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Button(action: revisar) {
+                    Label("Revisar y guardar", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Descartar", action: descartar)
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+            } else if case .guardado = estado {
+                HStack(spacing: 8) {
+                    Button(action: ver) { Label("Ver", systemImage: "eye").frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                    if puedeImprimir && !cancelada {
+                        Button(action: imprimir) {
+                            Label("Imprimir ticket", systemImage: "printer.fill").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             }
-            .buttonStyle(.borderedProminent)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.tarjeta))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.orange.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(borde, lineWidth: cancelada ? 1 : 1.5))
+        .opacity(estado == .descartado ? 0.45 : 1)
         .padding(.trailing, 40)
+        .animation(.spring(duration: 0.35), value: linea)
+        .sensoryFeedback(.success, trigger: marcaGuardado)
+        .onAppear(perform: revisarCancelacion)
+        .onChange(of: revision) { _, _ in revisarCancelacion() }
+        .onChange(of: fase) { _, f in if f == .active { revisarCancelacion() } }
+        .onChange(of: nav.seccion) { _, s in if s == .preguntar { revisarCancelacion() } }
+    }
+
+    private var colorLinea: Color {
+        switch estado {
+        case .pendiente: .orange
+        case .guardado: cancelada ? .secondary : .green
+        case .descartado: .secondary
+        }
+    }
+
+    /// Cambia solo al pasar a guardado. Al recrear la tarjeta ya trae el folio, así que no vibra otra vez.
+    private var marcaGuardado: String {
+        if case .guardado(let folio, let resumen, _) = estado { return folio ?? resumen }
+        return ""
+    }
+
+    /// Al volver a la pantalla, mira si en otra sección cancelaron lo que esta tarjeta guardó.
+    private func revisarCancelacion() {
+        guard case .guardado(_, _, let oid) = estado else { cancelada = false; return }
+        cancelada = EstadoBorrador.estaCancelado(oid, ctx: repo.contexto)
+    }
+}
+
+/// Detalle de lo que se guardó desde Preguntar. Reusa la pantalla de cada tipo.
+private struct DetalleGuardado: View {
+    let objectID: NSManagedObjectID
+    @Environment(\.repositorio) private var repo
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        // El gasto ya trae su propia barra con Cerrar. Los demás detalles se empujan en una pila.
+        if let g = objeto as? Gasto {
+            GastoFormView(gasto: g)
+        } else {
+            NavigationStack {
+                contenido
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } }
+                    }
+            }
+        }
+    }
+
+    private var objeto: NSManagedObject? { try? repo.contexto.existingObject(with: objectID) }
+
+    @ViewBuilder
+    private var contenido: some View {
+        if let v = objeto as? Venta {
+            VentaDetalleView(venta: v)
+        } else if let c = objeto as? Compra {
+            CompraDetalleView(compra: c)
+        } else if let a = objeto as? Abono {
+            detalleAbono(a)
+        } else if let c = objeto as? Contacto {
+            ContactoDetalleView(contacto: c)
+        } else {
+            ContentUnavailableView("Ya no está", systemImage: "questionmark.folder",
+                                   description: Text("No se encontró el registro."))
+        }
+    }
+
+    private func detalleAbono(_ a: Abono) -> some View {
+        List {
+            LabeledContent("Contacto", value: a.contacto?.nombre ?? "—")
+            LabeledContent("Monto", value: a.monto.valor.dinero)
+            LabeledContent("Forma", value: FormaPago.leer(a.formaPago).titulo)
+            LabeledContent("Estado", value: a.estado == Estado.cancelada ? "Cancelado" : "Activo")
+            if let n = a.notas, !n.isEmpty { LabeledContent("Notas", value: n) }
+        }
+        .navigationTitle(a.direccion == "pago" ? "Pago" : "Abono")
     }
 }

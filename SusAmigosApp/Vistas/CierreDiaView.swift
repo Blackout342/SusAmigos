@@ -62,8 +62,18 @@ struct CierreDiaView: View {
                 } label: {
                     Label("Debería haber en caja", systemImage: "banknote.fill").font(.headline)
                 }
-            } header: { Text("Caja") } footer: {
-                if r.cobradoOtros > 0 { Text("Además se cobraron \(r.cobradoOtros.dinero) por transferencia o cheque.") }
+            } header: { Text("Efectivo en caja") }
+            Section {
+                ForEach(r.porForma) { FilaDineroForma(fila: $0) }
+            } header: { Text("Por forma de pago") } footer: {
+                Text("Solo el efectivo está en el cajón. Lo demás se revisa en el banco.")
+            }
+            Section {
+                fila("Pagaron al momento", r.pagadoAlMomento, .green)
+                fila("Quedó a crédito", r.aCredito, .red)
+                fila("Cobros de deudas anteriores", r.cobradoDeAntes, .green)
+            } header: { Text("Ventas y cobros") } footer: {
+                Text("A crédito es lo que se fió ese día. Lo que se debe hoy está en Deudas.")
             }
             Section("Movimientos") {
                 fila("Compras", r.comprado)
@@ -100,6 +110,7 @@ struct CierreAjustes: View {
     @State private var activo = CierreDia.activo
     @State private var hora = Calendar.current.date(byAdding: .minute, value: CierreDia.minutos,
                                                     to: Calendar.current.startOfDay(for: .now)) ?? .now
+    @AppStorage(Pref.cifrasEnAviso) private var cifras = true
     @State private var explicar = false
     @State private var comoActivar = false
     #if DEBUG
@@ -126,9 +137,11 @@ struct CierreAjustes: View {
                             CierreDia.minutos = (c.hour ?? 20) * 60 + (c.minute ?? 0)
                             Task { await CierreDia.programar() }
                         }
+                    Toggle("Mostrar cantidades en el aviso", isOn: $cifras)
+                        .onChange(of: cifras) { _, _ in Task { await CierreDia.programar() } }
                 }
             } footer: {
-                Text("Llega una notificación con lo vendido, lo cobrado, lo que debería haber en caja y quién quedó debiendo. Al tocarla se abre el cierre completo para imprimirlo.")
+                Text("Llega una notificación con lo vendido, lo cobrado, lo que debería haber en caja y quién quedó debiendo. Al tocarla se abre el cierre completo para imprimirlo. El aviso se puede ver con el equipo bloqueado: apaga las cantidades si otras personas lo usan.")
             }
             #if DEBUG
             Section {

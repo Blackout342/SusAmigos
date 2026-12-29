@@ -12,12 +12,13 @@ final class Sesion {
 
     /// Al abrir la app siempre empieza bloqueada.
     var bloqueado = true
-    /// El último PIN escrito fue el de fábrica: hay que cambiarlo antes de usar la app.
-    var debeCambiarPIN = false
     private var salioEn: Date?
+    /// La persona tocó Bloquear: no se le pide la cara en ese mismo instante.
+    var bloqueoAMano = false
 
     static func bloquear(cambiarUsuario: Bool = false) {
         if cambiarUsuario { Perfiles.cerrarSesion() }
+        shared.bloqueoAMano = true
         shared.bloqueado = true
     }
 
@@ -48,6 +49,9 @@ final class Navegacion {
     var abrirNuevaVenta = false
     var abrirNuevaCompra = false
     var buscarPendiente = false
+    /// El atajo de Siri abre el manual aunque la app esté en el PIN.
+    var abrirManual = false
+    var temaManual: String? = nil
 
     static func ir(_ s: Seccion) { shared.seccion = s }
 }

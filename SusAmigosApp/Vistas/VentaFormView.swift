@@ -12,6 +12,8 @@ struct VentaFormView: View {
     var clienteInicial: Contacto? = nil
     /// Renglones ya llenados (por ejemplo, los que preparó el asistente).
     var renglonesIniciales: [RenglonBorrador] = []
+    /// Se llama solo si el guardado sí se escribió. Desde otras pantallas queda en nil y no cambia nada.
+    var alGuardar: ((NSManagedObject) -> Void)? = nil
     @Environment(\.repositorio) private var repo
     private var ctx: NSManagedObjectContext { repo.contexto }
     @Environment(\.dismiss) private var dismiss
@@ -20,10 +22,15 @@ struct VentaFormView: View {
     @State private var fecha = Date()
     @State private var renglones: [RenglonBorrador] = []
     @State private var notas = ""
+    @State private var forma: FormaPago = .efectivo
     @State private var elegirCliente = false
     @State private var pago: Decimal = 0
     @State private var otraDespues = false
+    @State private var confirmarSobra = false
     @State private var aviso: String?
+    @State private var errorGuardar: String?
+    @State private var guardada = false
+    @State private var versionLeida: Int64?
     // IMPRESION_INICIO
     @AppStorage("imprimirTicketAlGuardar") private var imprimirAlGuardar = false
     // IMPRESION_FIN
@@ -33,10 +40,24 @@ struct VentaFormView: View {
     private var totalKilos: Decimal { renglones.reduce(0) { $0 + $1.kilos } }
     private var totalCuartos: Int { renglones.filter { $0.producto.usaCuartos }.reduce(0) { $0 + $1.cuartos } }
     private var valida: Bool {
-        cliente != nil && !renglones.isEmpty && renglones.allSatisfy {
+        cliente != nil && pago >= 0 && !renglones.isEmpty && renglones.allSatisfy {
             $0.kilos > 0 && $0.precioKilo > 0
                 && ($0.producto != .otro || !$0.nombreOtro.trimmingCharacters(in: .whitespaces).isEmpty)
         }
+    }
+
+    /// Lo que ya estaba ligado, para no restar el pago nuevo y el viejo a la vez.
+    private var pagoAnterior: Decimal {
+        guard let v = venta else { return 0 }
+        return PagosNota.suma(PagosNota.activos(v))
+    }
+
+    /// Saldo del cliente después de guardar esta nota.
+    private var quedaria: Decimal {
+        guard let c = cliente else { return 0 }
+        // La nota vieja solo se descuenta si ya era de este cliente.
+        let propia = venta?.cliente == c
+        return c.saldo + total - pago - (propia ? (venta?.total.valor ?? 0) - pagoAnterior : 0)
     }
 
     var body: some View {
@@ -69,8 +90,17 @@ struct VentaFormView: View {
                             Text("Agrega un renglón con los botones de arriba")
                                 .font(.callout).foregroundStyle(.secondary).padding(.vertical, 20)
                         }
-                        TextField("Notas (opcional)", text: $notas, axis: .vertical)
+                        SelectorFormaPago(forma: $forma)
+                        TextField("Comentarios", text: $notas, axis: .vertical)
+                            .lineLimit(1...4)
                             .textFieldStyle(.roundedBorder)
+                        ResumenPagoNota(total: total, pago: pago, saldoDespues: quedaria,
+                                        saldoTitulo: "Saldo total del cliente después de guardar",
+                                        hayContacto: cliente != nil)
+                        if pago < 0 {
+                            Text("El pago no puede ser negativo.")
+                                .font(.caption).foregroundStyle(.red)
+                        }
                     }
                     .padding(12)
             }
@@ -83,6 +113,13 @@ struct VentaFormView: View {
             }
             .sheet(isPresented: $elegirCliente) { SelectorContacto(tipo: .cliente, seleccion: $cliente) }
             .onAppear(perform: cargar)
+            .alertaGuardado($errorGuardar)
+            .confirmationDialog("Pago mayor al total", isPresented: $confirmarSobra) {
+                Button("Guardar") { commit() }
+                Button("Volver", role: .cancel) {}
+            } message: {
+                Text("Pagó más que el total: la diferencia (\((pago - total).dinero)) queda a favor del cliente")
+            }
             .onChange(of: cliente) { _, nuevo in
                 // Precio sugerido: el último que se le dio a este cliente.
                 guard let c = nuevo, Preferencia.bool(Pref.sugerirPrecio) else { return }
@@ -92,14 +129,13 @@ struct VentaFormView: View {
             }
         }
         .formularioCentrado()
-        .tamanoMac(560, 540)
+        .tamanoMac(600, 720)
     }
 
     // MARK: - Partes
 
     private var avisoCredito: String? {
         guard let c = cliente, c.limiteCredito.valor > 0 else { return nil }
-        let quedaria = c.saldo + total - pago - (venta?.total.valor ?? 0)
         guard quedaria > c.limiteCredito.valor else { return nil }
         return "Con esta nota quedaría en \(quedaria.dinero); su límite es \(c.limiteCredito.valor.dinero)"
     }
@@ -181,29 +217,26 @@ struct VentaFormView: View {
         }
     }
 
-    @ViewBuilder
     private var campoPago: some View {
-        if venta == nil {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Pagó").font(.caption).foregroundStyle(.secondary)
-                    Button("Todo") { pago = total }
-                        .font(.caption).buttonStyle(.borderless)
-                        .disabled(total <= 0)
-                }
-                HStack(spacing: 2) {
-                    Text("$").foregroundStyle(.secondary)
-                    CampoDecimal(valor: $pago)
-                        .textFieldStyle(.plain)
-                        .font(.body.monospacedDigit())
-                        .frame(width: 90)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                }
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text("Pagó").font(.caption).foregroundStyle(.secondary)
+                Button("Todo") { pago = total }
+                    .font(.caption).buttonStyle(.borderless)
+                    .disabled(total <= 0)
             }
+            HStack(spacing: 2) {
+                Text("$").foregroundStyle(.secondary)
+                CampoDecimal(valor: $pago)
+                    .textFieldStyle(.plain)
+                    .font(.body.monospacedDigit())
+                    .frame(width: 90)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
         }
     }
 
@@ -220,7 +253,7 @@ struct VentaFormView: View {
     /// Botones de guardar. `ancho`: en el teléfono ocupan todo el ancho, con el mismo tamaño.
     private func botonesGuardar(ancho: Bool) -> some View {
         HStack(spacing: 10) {
-            if venta == nil && !ancho {   // solo en Mac/iPad
+            if venta == nil && !ancho && alGuardar == nil {   // solo en Mac/iPad; desde Preguntar es una sola nota
                 // Para capturar muchas notas seguidas: guarda y deja el formulario listo para la siguiente.
                 Button { otraDespues = true; guardar() } label: {
                     Text("Guardar y otra")
@@ -298,72 +331,34 @@ struct VentaFormView: View {
             return
         }
         cliente = v.cliente
+        versionLeida = v.versionRegistro
         fecha = v.fecha ?? .now
         notas = v.notas ?? ""
-        renglones = ((v.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
+        let ligados = PagosNota.activos(v)
+        pago = PagosNota.suma(ligados)
+        forma = PagosNota.forma(ligados, respaldo: v.formaPago)
+        renglones = v.lineasArray.sorted { $0.orden < $1.orden }.map(\.borrador)
     }
 
     private func guardar() {
         guard valida else { return }
+        if pago > total { confirmarSobra = true; return }
+        commit()
+    }
+
+    private func commit() {
+        // Un segundo toque mientras se cierra la hoja no crea otra nota.
+        guard !guardada, let c = cliente else { return }
+        let datos = DatosNota(contacto: c, fecha: fecha, renglones: renglones, notas: notas, pago: pago, forma: forma, versionLeida: versionLeida)
         let v: Venta
-        var antes = ""
-        if let existente = venta {
-            v = existente
-            let viejos = ((existente.lineas as? Set<Linea>) ?? []).sorted { $0.orden < $1.orden }.map(\.borrador)
-            antes = "\(existente.total.valor.dinero) [\(resumenRenglones(viejos))]"
-            for l in (existente.lineas as? Set<Linea>) ?? [] { repo.eliminar(l) }
-            v.estado = Estado.editada
-            v.modificadoPor = UsuarioActual.nombre
-            v.modificadoEn = .now
-        } else {
-            v = repo.nuevaVenta()
-            v.id = UUID()
-            v.folio = Folios.siguiente("Venta", ctx: ctx)
-            v.estado = Estado.activa
-            v.creadoPor = UsuarioActual.nombre
-            v.creadoEn = .now
+        do {
+            v = try OperacionesNota.guardar(venta: venta, datos, repo: repo)
+        } catch {
+            errorGuardar = error.localizedDescription
+            return
         }
-        v.cliente = cliente
-        v.fecha = fecha
-        v.notas = notas
-        v.total = NSDecimalNumber(decimal: total)
-
-        for (i, r) in renglones.enumerated() {
-            let l = repo.nuevaLinea()
-            l.id = UUID()
-            l.orden = Int16(i)
-            l.producto = r.productoGuardado
-            l.cuartos = r.producto.usaCuartos ? Int16(r.cuartos) : 0
-            l.kilos = NSDecimalNumber(decimal: r.kilos)
-            l.precioKilo = NSDecimalNumber(decimal: r.precioKilo)
-            l.importe = NSDecimalNumber(decimal: r.importe)
-            l.venta = v
-        }
-
-        let despues = "\(total.dinero) [\(resumenRenglones(renglones))]"
-        if venta == nil {
-            Registro.anotar(ctx, accion: "creó", entidad: "Venta", referencia: v.id, folio: v.folio,
-                            detalle: "Venta a \(cliente?.nombre ?? ""): \(despues)")
-            if pago > 0, let c = cliente {
-                let a = repo.nuevoAbono()
-                a.id = UUID()
-                a.contacto = c
-                a.monto = NSDecimalNumber(decimal: pago)
-                a.direccion = "cobro"
-                a.formaPago = FormaPago.efectivo.rawValue
-                a.fecha = fecha
-                a.notas = "Pago en nota folio \(v.folioTexto)"
-                a.estado = Estado.activa
-                a.creadoPor = UsuarioActual.nombre
-                a.creadoEn = .now
-                Registro.anotar(ctx, accion: "creó", entidad: "Abono", referencia: a.id, folio: v.folio,
-                                detalle: "Pago al momento de \(c.nombre ?? ""): \(pago.dinero)")
-            }
-        } else {
-            Registro.anotar(ctx, accion: "editó", entidad: "Venta", referencia: v.id, folio: v.folio,
-                            detalle: "Antes: \(antes) → Después: \(despues)")
-        }
-        try? repo.guardar()
+        alGuardar?(v)
+        AvisoBreve.shared.mostrar("✓ Venta guardada")
         // IMPRESION_INICIO
         if imprimirAlGuardar {
             let data = GeneradorPDF.generar(Reportes.ticket(v), formato: .ticket,
@@ -371,36 +366,25 @@ struct VentaFormView: View {
             Impresora.imprimir(data, nombre: "Venta \(v.folioTexto)", formato: .ticket)
         }
         // IMPRESION_FIN
-        if otraDespues && venta == nil {
-            aviso = "Folio \(v.folioTexto) guardado · \(total.dinero)"
+        // Desde Preguntar no se queda el formulario para "otra": la tarjeta es una sola venta.
+        if otraDespues && venta == nil && alGuardar == nil {
+            aviso = "Folio \(v.folioTexto) guardado · \(v.total.valor.dinero)"
             cliente = nil
             renglones = []
             notas = ""
             pago = 0
+            forma = .efectivo
+            fecha = .now
             agregar(.cuartoRes)
             elegirCliente = Preferencia.bool(Pref.abrirCliente)
         } else {
+            guardada = true
             dismiss()
         }
     }
 }
 
 // MARK: - Componentes
-
-struct BotonAgregar: View {
-    let titulo: String
-    let icono: String
-    let accion: () -> Void
-    var body: some View {
-        Button(action: accion) {
-            Label(titulo, systemImage: icono)
-                .font(.callout.weight(.medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-        }
-        .buttonStyle(.bordered)
-    }
-}
 
 /// Un renglón compacto: producto, cuartos con un toque, kilos, precio e importe.
 struct RenglonCard: View {

@@ -13,6 +13,9 @@ func cuartosTexto(_ n: Int) -> String { n == 1 || n == -1 ? "\(n) cuarto" : "\(n
 
 enum Canales {
     /// 9 cuartos → "2 canales y 1/4". Negativos: "−2 canales y 1/4" (faltan).
+    /// 2/4 se dice "1/2".
+    private static func fraccion(_ r: Int) -> String { r == 2 ? "1/2" : "\(r)/4" }
+
     static func texto(_ cuartos: Int) -> String {
         if cuartos < 0 { return "−" + texto(-cuartos) }
         let c = cuartos / 4, r = cuartos % 4
@@ -20,8 +23,8 @@ enum Canales {
         switch (c, r) {
         case (0, 0): return "0 canales"
         case (_, 0): return canales
-        case (0, _): return "\(r)/4 de canal"
-        default: return "\(canales) y \(r)/4"
+        case (0, _): return "\(fraccion(r)) de canal"
+        default: return "\(canales) y \(fraccion(r))"
         }
     }
 }
@@ -50,13 +53,13 @@ struct InventarioView: View {
     private func fecha(_ l: Linea) -> Date { l.venta?.fecha ?? l.compra?.fecha ?? .distantPast }
     private func cuartos(_ ls: [Linea]) -> Int { ls.cuartosRes }
 
-    private var entradas: [Linea] { lineas.filter { $0.compra != nil } }
-    private var salidas: [Linea] { lineas.filter { $0.venta != nil } }
+    private var entradas: [Linea] { lineas.filter { $0.compra != nil && $0.vigente } }
+    private var salidas: [Linea] { lineas.filter { $0.venta != nil && $0.vigente } }
     private var existencia: Int { cuartos(entradas) - cuartos(salidas) }
     private var kilosExistencia: Decimal { entradas.kilosTotal - salidas.kilosTotal }
     private var puercoKg: Decimal {
         var t: Decimal = 0
-        for l in lineasPuerco {
+        for l in lineasPuerco where l.vigente {
             if let c = l.compra, c.estado != Estado.cancelada { t += l.kilos.valor }
             if let v = l.venta, v.estado != Estado.cancelada { t -= l.kilos.valor }
         }
@@ -94,7 +97,7 @@ struct InventarioView: View {
         return String(format: "%.1f días", Double(existencia) / promedioDiario)
     }
 
-    private var ultimos: [Linea] { lineas.sorted { fecha($0) > fecha($1) }.prefix(12).map { $0 } }
+    private var ultimos: [Linea] { lineas.filter(\.vigente).sorted { fecha($0) > fecha($1) }.prefix(12).map { $0 } }
 
     var body: some View {
         NavigationStack {
@@ -182,6 +185,7 @@ struct InventarioView: View {
             .fondoApp()
             .navigationTitle("Inventario")
             .tituloCompacto()
+            .botonAyuda("inventario")
 
         }
     }

@@ -85,7 +85,7 @@ enum DatosEjemplo {
                 g.formaPago = FormaPago.efectivo.rawValue
             }
         }
-        try? ctx.save()
+        Guardado.intentar(ctx)
     }
 
     @discardableResult
@@ -128,6 +128,6 @@ enum DatosEjemplo {
         let rg = Gasto.fetchRequest()
         rg.predicate = NSPredicate(format: "concepto == %@", marca)
         for g in (try? ctx.fetch(rg)) ?? [] { ctx.delete(g) }
-        try? ctx.save()
+        Guardado.intentar(ctx)
     }
 }

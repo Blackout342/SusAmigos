@@ -24,6 +24,8 @@ struct MensajeChat: Identifiable {
 final class ChatAsistente {
     var mensajes: [MensajeChat] = []
     var pensando = false
+    /// Estado vivo de cada tarjeta, por id del borrador. Sobrevive al scroll y a que la vista se redibuje.
+    var estadosBorrador: [UUID: EstadoBorrador] = [:]
     @ObservationIgnored private var sesion: AnyObject?
 
     /// ¿Hay Apple Intelligence en este equipo?
@@ -52,7 +54,26 @@ final class ChatAsistente {
 
     func nuevaConversacion() {
         mensajes = []
+        estadosBorrador = [:]
         sesion = nil
+    }
+
+    /// El diccionario manda. Si todavía no hay nada guardado, se usa el estado inicial del borrador.
+    func estado(de id: UUID, inicial: EstadoBorrador = .pendiente) -> EstadoBorrador {
+        estadosBorrador[id] ?? inicial
+    }
+
+    func marcarGuardado(_ id: UUID, folio: String?, resumen: String, objeto: NSManagedObject) {
+        estadosBorrador[id] = .guardado(folio: folio, resumen: resumen, objectID: objeto.objectID)
+    }
+
+    func descartarBorrador(_ id: UUID) {
+        estadosBorrador[id] = .descartado
+    }
+
+    /// Texto del asistente después de guardar. No llama al modelo: la cifra ya está en la base.
+    func confirmar(_ texto: String) {
+        mensajes.append(MensajeChat(deUsuario: false, texto: texto))
     }
 
     @MainActor
@@ -203,7 +224,7 @@ nonisolated struct HerramientaImprimir: Tool {
                 let d = Consultas.fecha(a.dia)
                 (texto, accion) = ("Listo el reporte de compras y ventas de \(Consultas.nombreDia(d)).",
                                    .imprimir(titulo: "Compras y ventas",
-                                             reporte: Reportes.comprasYVentas(d, ctx: PersistenceController.shared.container.viewContext),
+                                             reporte: Reportes.comprasYVentas(d, ctx: PersistenceController.shared.contextoActivo),
                                              formato: a.hoja ? .carta : .ticket))
             default: (texto, accion) = AccionesChat.imprimirVenta(folio: a.folio.isEmpty ? nil : a.folio, hoja: a.hoja)
             }
@@ -286,7 +307,7 @@ nonisolated struct HerramientaCierre: Tool {
     }
     func calcular(arguments a: Arguments) async -> String {
         await MainActor.run {
-            let r = CierreDia.calcular(Consultas.fecha(a.dia), ctx: PersistenceController.shared.container.viewContext)
+            let r = CierreDia.calcular(Consultas.fecha(a.dia), ctx: PersistenceController.shared.contextoActivo)
             BuzonAcciones.shared.ultima = .imprimir(titulo: "Cierre del día", reporte: CierreDia.reporte(r), formato: .ticket)
             return "Cierre de \(Consultas.nombreDia(r.dia)):\n" + CierreDia.textoNotificacion(r)
         }
@@ -406,7 +427,7 @@ nonisolated struct HerramientaGasto: Tool {
         var concepto: String
         @Guide(description: "Monto en pesos")
         var monto: Double
-        @Guide(description: "Forma de pago", .anyOf(["efectivo", "transferencia", "cheque"]))
+        @Guide(description: "Forma de pago", .anyOf(["efectivo", "tarjeta", "transferencia", "cheque", "otro"]))
         var forma: String
     }
     func call(arguments: Arguments) async throws -> String {
@@ -499,7 +520,7 @@ nonisolated struct HerramientaAbono: Tool {
         var nombre: String
         @Guide(description: "Monto en pesos (5 mil = 5000)")
         var monto: Double
-        @Guide(description: "Forma de pago", .anyOf(["efectivo", "transferencia", "cheque"]))
+        @Guide(description: "Forma de pago", .anyOf(["efectivo", "tarjeta", "transferencia", "cheque", "otro"]))
         var forma: String
         @Guide(description: "true si NOSOTROS le pagamos a un proveedor; false si un cliente nos paga")
         var aProveedor: Bool

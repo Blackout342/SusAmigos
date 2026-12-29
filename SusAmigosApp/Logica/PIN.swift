@@ -8,9 +8,7 @@ import CoreData
 import CryptoKit
 
 enum PIN {
-    static let porDefecto = "3430"
     static let maxIntentos = 5
-    static let espera: TimeInterval = 30
 
     static func hash(_ pin: String, sal: String) -> String {
         let datos = Data((sal + pin).utf8)
@@ -32,34 +30,56 @@ enum PIN {
         pin.count == 4 && pin.allSatisfy(\.isNumber)
     }
 
-    /// Perfiles que existían antes del PIN quedan con 3430 (se cambia en Ajustes).
-    static func asignarPorDefecto(ctx: NSManagedObjectContext) {
-        let r = Usuario.fetchRequest()
-        r.predicate = NSPredicate(format: "pinHash == nil")
-        let sinPIN = (try? ctx.fetch(r)) ?? []
-        guard !sinPIN.isEmpty else { return }
-        for u in sinPIN { asignar(porDefecto, a: u) }
-        try? ctx.save()
+    /// No hay PIN de fábrica. Un perfil sin PIN lo crea en la pantalla de entrada.
+    static func falta(_ u: Usuario) -> Bool { u.pinHash == nil || u.pinSal == nil }
+
+    /// Para cuando a alguien se le olvida: al entrar crea uno nuevo.
+    static func quitar(_ u: Usuario) {
+        u.pinHash = nil
+        u.pinSal = nil
     }
 
-    // Intentos fallidos (por dispositivo)
-    private static var fallos: [UUID: (Int, Date)] = [:]
+    // MARK: Olvido del PIN del admin
+
+    /// En un equipo compartido, saber el código del equipo no basta para quedarse con el perfil del admin:
+    /// se pide el código de recuperación. Si se perdió, se puede después de 24 horas, y el admin lo ve al entrar.
+    static let esperaDueno: TimeInterval = 24 * 3600
+    private static func claveSolicitud(_ u: Usuario) -> String { "recuperarPIN-\(u.id?.uuidString ?? "")" }
+
+    static func solicitud(_ u: Usuario) -> Date? { UserDefaults.standard.object(forKey: claveSolicitud(u)) as? Date }
+    static func solicitar(_ u: Usuario) {
+        if solicitud(u) == nil { UserDefaults.standard.set(Date.now, forKey: claveSolicitud(u)) }
+    }
+    static func retirarSolicitud(_ u: Usuario) { UserDefaults.standard.removeObject(forKey: claveSolicitud(u)) }
+    static func solicitudLista(_ u: Usuario, ahora: Date = .now) -> Bool {
+        solicitud(u).map { ahora.timeIntervalSince($0) >= esperaDueno } ?? false
+    }
+
+    // Intentos fallidos. Se guardan en el equipo: cerrar la app no reinicia la cuenta.
+    private static let claveFallos = "pinFallos"
+    private static var fallos: [String: [Double]] {
+        get { UserDefaults.standard.dictionary(forKey: claveFallos) as? [String: [Double]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: claveFallos) }
+    }
+
+    /// 30 s al quinto fallo, luego 1, 2, 4… minutos, hasta 15.
+    static func espera(fallos n: Int) -> TimeInterval {
+        n < maxIntentos ? 0 : min(30 * pow(2, Double(min(n - maxIntentos, 5))), 900)
+    }
 
     /// Segundos que faltan para poder volver a intentar (0 = puede intentar).
     static func bloqueadoPor(_ u: Usuario) -> Int {
-        guard let id = u.id, let (n, cuando) = fallos[id], n >= maxIntentos else { return 0 }
-        let resta = espera - Date().timeIntervalSince(cuando)
-        if resta <= 0 { fallos[id] = nil; return 0 }
-        return Int(resta.rounded(.up))
+        guard let id = u.id?.uuidString, let f = fallos[id], f.count == 2 else { return 0 }
+        let pasaron = max(Date().timeIntervalSince1970 - f[1], 0)
+        return max(Int((espera(fallos: Int(f[0])) - pasaron).rounded(.up)), 0)
     }
 
     static func registrarFallo(_ u: Usuario) {
-        guard let id = u.id else { return }
-        let n = (fallos[id]?.0 ?? 0) + 1
-        fallos[id] = (n, Date())
+        guard let id = u.id?.uuidString else { return }
+        fallos[id] = [(fallos[id]?.first ?? 0) + 1, Date().timeIntervalSince1970]
     }
 
     static func limpiarFallos(_ u: Usuario) {
-        if let id = u.id { fallos[id] = nil }
+        if let id = u.id?.uuidString { fallos[id] = nil }
     }
 }

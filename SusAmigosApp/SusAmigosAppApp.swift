@@ -20,8 +20,6 @@ struct SusAmigosAppApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                // Al cambiar de store (local, iCloud o demo) las listas se rearman con ese contexto.
-                .id(ObjectIdentifier(persistencia.contextoActivo))
                 .environment(\.managedObjectContext, persistencia.contextoActivo)
                 .environment(\.repositorio, CoreDataRepositorio())
                 .task {

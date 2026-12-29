@@ -36,8 +36,26 @@ struct EleccionNegocio: View {
 
     private var opciones: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if persistencia.faltaNegocio || persistencia.perdioAcceso {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(persistencia.perdioAcceso ? "Ya no tienes acceso al negocio" : "El negocio no está en este equipo",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text(persistencia.perdioAcceso
+                         ? "El dueño dejó de compartirlo contigo. Pídele otra invitación."
+                         : "Aquí había datos y ahora la base está vacía. Puede ser porque se cerró la sesión de iCloud. Si es así, vuelve a entrar con la misma cuenta. Si no, restaura la última copia.")
+                        .font(.callout)
+                    if !persistencia.perdioAcceso, let ultimo = Respaldo.ultimo {
+                        BotonRestaurar(titulo: "Restaurar la última copia de este equipo", archivo: ultimo) { entrar() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))
+            }
             Text("¿Cómo vas a usar la app aquí?")
                 .font(.title2.bold())
+            CampoNombreDispositivo()
             Button {
                 paso = .confirmar
             } label: {
@@ -54,13 +72,21 @@ struct EleccionNegocio: View {
                 opcion(titulo: "Unirme a un negocio existente",
                        detalle: PersistenceController.usarICloud
                            ? "Entras con el enlace que te manda el dueño. Aquí no se crea un negocio."
-                           : "iCloud desactivado en esta versión de desarrollo",
+                           : "iCloud está apagado en esta versión",
                        icono: "person.badge.plus")
             }
             .buttonStyle(.plain)
             .efectoPuntero()
             .disabled(!PersistenceController.usarICloud)
+            BotonRestaurar(titulo: "Ya tengo un respaldo: restaurarlo aquí") { entrar() }
+                .buttonStyle(.bordered)
         }
+    }
+
+    /// El respaldo trajo el negocio: este equipo ya tiene uno.
+    private func entrar() {
+        PersistenceController.decision = .crear
+        persistencia.revisarTrasCompartir()
     }
 
     private var confirmar: some View {
@@ -68,6 +94,10 @@ struct EleccionNegocio: View {
             Text("Crear el negocio en este dispositivo")
                 .font(.title2.bold())
             Text("El Apple ID de iCloud que está activo en este dispositivo será el dueño de los datos. Las demás personas entran solo si tú las invitas.")
+            if PersistenceController.usarICloud {
+                Text("¿Ya usas la app en otro equipo con este mismo Apple ID? No lo crees otra vez: espera un momento y el negocio aparece solo.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             LabeledContent("Estado de iCloud", value: persistencia.textoEstadoCuenta)
             LabeledContent("Cuenta", value: persistencia.nombreCuenta ?? "Sin nombre")
             if persistencia.modoLocal {
@@ -90,7 +120,7 @@ struct EleccionNegocio: View {
             Text("Unirme a un negocio existente")
                 .font(.title2.bold())
             Text("Pide al dueño que te invite desde Ajustes → Usuarios. Cuando te llegue el enlace (Mensajes, Mail o el botón Compartir), ábrelo en este dispositivo. El sistema te pregunta si aceptas y la app entra a ese negocio.")
-            Text("Esta opción no crea una Empresa. Si creas una aquí, este dispositivo tendría su propio negocio aparte.")
+            Text("Esta opción no crea un negocio nuevo. Si creas uno aquí, este dispositivo tendría su propio negocio aparte.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button("Ya abrí el enlace") {
@@ -151,7 +181,9 @@ struct PrimerosPasos: View {
     }
 
     var body: some View {
-        let lista = pasos
+        // Personas y respaldo solo los puede hacer el admin.
+        let administro = Perfiles.administra(ctx: ctx)
+        let lista = pasos.filter { administro || !["personas", "respaldo"].contains($0.id) }
         let hechos = lista.filter(\.hecho).count
         if !ocultar && hechos < lista.count {
             Panel(titulo: "Primeros pasos · \(hechos) de \(lista.count)") {

@@ -67,6 +67,18 @@ enum DecisionNegocio: String {
     case pendiente, crear, unirme
 }
 
+/// Un negocio con datos encontrado en la base, para que la persona reconozca cuál es cuál.
+struct NegocioDetectado: Identifiable {
+    let id: NSManagedObjectID
+    let nombre: String
+    let creado: Date?
+    let contactos: Int
+    let ventas: Int
+    let compras: Int
+    let ultimo: Date?
+    let equipos: String
+}
+
 @Observable
 final class PersistenceController {
     static let shared = PersistenceController()
@@ -90,6 +102,8 @@ final class PersistenceController {
     static let nombreNegocio = "Obrador Sus Amigos"
 
     private static let claveDecision = "decisionNegocio"
+    private static let claveNube = "icloudAutorizado"
+    nonisolated private static let archivoCompartido = "compartido.sqlite"
 
     /// Lo que eligió este dispositivo. No crea una segunda Empresa.
     static var decision: DecisionNegocio {
@@ -128,6 +142,21 @@ final class PersistenceController {
     var enDemo = false
     /// Invitación llegada antes de que el store compartido esté abierto.
     var invitacionPendiente: CKShare.Metadata?
+    /// La base no abrió. Mientras tenga texto no se deja capturar.
+    var fallaApertura: String?
+    /// Se está cambiando de base (demo o reconexión): las pantallas se quitan antes de cambiar el contexto.
+    var cambiandoBase = false
+    /// Más de un negocio con datos en la misma cuenta. Mientras no se elija, no se captura.
+    var negociosSeparados: [NegocioDetectado] = []
+    /// Este equipo tenía un negocio y ya no está: se cerró sesión, se cambió de cuenta o se dañó la base.
+    var faltaNegocio = false
+    /// El dueño retiró el acceso, o dejó de compartir.
+    var perdioAcceso = false
+    /// Ya hay iCloud, pero este equipo tiene datos y nadie ha dicho que son los buenos.
+    var faltaAutorizarNube = false
+    /// La app abrió sin iCloud y ya volvió a haber cuenta.
+    var puedeReconectar = false
+    @ObservationIgnored private var observadorCuenta: NSObjectProtocol?
     @ObservationIgnored private var contenedorDemo: NSPersistentContainer?
     @ObservationIgnored private var observadorRemoto: NSObjectProtocol?
     @ObservationIgnored private let enMemoria: Bool
@@ -166,8 +195,11 @@ final class PersistenceController {
         if inMemory {
             aplicarDescripciones(en: nuevo, cloudKit: false, inMemory: true)
             cargar(nuevo, cloudKit: false, puedeReintentar: false)
+        } else if Self.modelo.entities.isEmpty {
+            fallaApertura = "La app está incompleta. Vuelve a instalarla; tus datos siguen en el equipo."
         } else {
             // La cuenta de iCloud se consulta antes de elegir el store.
+            observarCuenta()
             vigilarArranque()
             Task { await self.preparar() }
         }
@@ -183,19 +215,63 @@ final class PersistenceController {
             cargar(container, cloudKit: false, puedeReintentar: false)
             return
         }
+        // La primera vez no se sube nada solo: lo que hay en este equipo podría ser de prueba.
+        faltaAutorizarNube = false
+        if !UserDefaults.standard.bool(forKey: Self.claveNube) {
+            if FileManager.default.fileExists(atPath: Self.urlPrivada.path) {
+                faltaAutorizarNube = true
+                modoLocal = true
+                aplicarDescripciones(en: container, cloudKit: false, inMemory: false)
+                cargar(container, cloudKit: false, puedeReintentar: false)
+                return
+            }
+            UserDefaults.standard.set(true, forKey: Self.claveNube)
+        }
         let status = await Self.consultarCuenta()
         // El vigía de 12 s ya abrió el store local: no vuelvas a cargar CloudKit.
         guard !listo, !reintentoEnCurso else { return }
         estadoCuenta = status
-        if status == .available {
-            await cargarNombreCuenta()
-            guard !listo, !reintentoEnCurso else { return }
+        // Sin red, o si iCloud tarda, se abre igual: los datos ya están en el equipo y se sincronizan después.
+        if status != .noAccount && status != .restricted {
+            Task { await self.cargarNombreCuenta() }
             aplicarDescripciones(en: container, cloudKit: true, inMemory: false)
             cargar(container, cloudKit: true, puedeReintentar: true)
         } else {
             modoLocal = true
             aplicarDescripciones(en: container, cloudKit: false, inMemory: false)
             cargar(container, cloudKit: false, puedeReintentar: false)
+        }
+    }
+
+    nonisolated private static var urlPrivada: URL {
+        NSPersistentCloudKitContainer.defaultDirectoryURL().appendingPathComponent("privado.sqlite")
+    }
+
+    /// La persona confirmó que los datos de este equipo son los del negocio: se copian y empiezan a subir.
+    func autorizarNube() async throws {
+        try Respaldo.copiaPrevia("Antes de iCloud", ctx: container.viewContext)
+        UserDefaults.standard.set(true, forKey: Self.claveNube)
+        await reabrir()
+    }
+
+    /// Una versión nueva va a convertir la base: antes se guarda como estaba, por si hubiera que regresar.
+    private func copiarAntesDeActualizar(_ descripciones: [NSPersistentStoreDescription]) {
+        let gestor = FileManager.default
+        for d in descripciones {
+            guard let url = d.url, url.path != "/dev/null", gestor.fileExists(atPath: url.path),
+                  let datos = try? NSPersistentStoreCoordinator.metadataForPersistentStore(type: .sqlite, at: url),
+                  !Self.modelo.isConfiguration(withName: nil, compatibleWithStoreMetadata: datos) else { continue }
+            let carpeta = url.deletingLastPathComponent().appendingPathComponent("AntesDeActualizar", isDirectory: true)
+            try? gestor.createDirectory(at: carpeta, withIntermediateDirectories: true)
+            // La base todavía está cerrada: se copian sus archivos tal cual, incluidas las fotos.
+            let soporte = ".\(url.deletingPathExtension().lastPathComponent)_SUPPORT"
+            for nombre in [url.lastPathComponent, url.lastPathComponent + "-wal", url.lastPathComponent + "-shm", soporte] {
+                let origen = url.deletingLastPathComponent().appendingPathComponent(nombre)
+                let destino = carpeta.appendingPathComponent("\(Date.now.claveDia) \(nombre)")
+                guard gestor.fileExists(atPath: origen.path), !gestor.fileExists(atPath: destino.path) else { continue }
+                do { try gestor.copyItem(at: origen, to: destino) }
+                catch { errorCarga = "No se pudo copiar la base antes de actualizar: \(error.localizedDescription)" }
+            }
         }
     }
 
@@ -262,13 +338,18 @@ final class PersistenceController {
 
         var descriptions = [privada]
         // Store compartido: solo cuando iCloud está de verdad disponible.
-        if conNube {
-            let compartida = NSPersistentStoreDescription(url: carpeta.appendingPathComponent("compartido.sqlite"))
+        // Un invitado conserva su negocio aunque hoy no haya iCloud: su copia ya está en el disco.
+        let urlCompartida = carpeta.appendingPathComponent(Self.archivoCompartido)
+        let yaEraInvitado = !inMemory && carpetaForzada == nil && FileManager.default.fileExists(atPath: urlCompartida.path)
+        if conNube || yaEraInvitado {
+            let compartida = NSPersistentStoreDescription(url: urlCompartida)
             compartida.configuration = "Default"
             Self.configure(compartida)
-            let opts = NSPersistentCloudKitContainerOptions(containerIdentifier: Self.containerID)
-            opts.databaseScope = .shared
-            compartida.cloudKitContainerOptions = opts
+            if conNube {
+                let opts = NSPersistentCloudKitContainerOptions(containerIdentifier: Self.containerID)
+                opts.databaseScope = .shared
+                compartida.cloudKitContainerOptions = opts
+            }
             descriptions.append(compartida)
         }
         contenedor.persistentStoreDescriptions = descriptions
@@ -281,9 +362,10 @@ final class PersistenceController {
         cargaCloud = cloudKit
         cargaPuedeReintentar = puedeReintentar
         contenedorEnCarga = contenedor
+        if !enMemoria { copiarAntesDeActualizar(contenedor.persistentStoreDescriptions) }
         contenedor.loadPersistentStores { desc, error in
             let url = desc.url
-            let compartido = desc.cloudKitContainerOptions?.databaseScope == .shared
+            let compartido = url?.lastPathComponent == Self.archivoCompartido
             let err = error as NSError?
             let origen = contenedor
             Task { @MainActor in
@@ -312,10 +394,10 @@ final class PersistenceController {
                 soltarStoresCargados()
                 reintentarLocal()
             } else {
+                // Nunca se entra a capturar sin base: lo escrito no se guardaría.
                 errorCarga = fallo.localizedDescription
-                modoLocal = true
-                listo = true
-                aplicarInvitacionPendiente()
+                soltarStoresCargados()
+                fallaApertura = "\(fallo.localizedDescription) (\(fallo.code))"
             }
             return
         }
@@ -360,9 +442,15 @@ final class PersistenceController {
     private func alCargarStores() {
         let hay = empresa(en: container.viewContext, crear: false) != nil
         if hay {
-            if Self.decision == .pendiente { Self.decision = .crear }
+            if esInvitado { Self.decision = .unirme } else if Self.decision == .pendiente { Self.decision = .crear }
             vincularHuerfanos()
             mostrarEleccion = false
+            faltaNegocio = false
+            negociosSeparados = Self.detectarNegocios(ctx: container.viewContext, en: privateStore)
+        } else if Self.decision == .crear, RespaldoAutomatico.registrosAntes() > 0 {
+            // Aquí había un negocio. No se presenta una base vacía como si fuera la misma.
+            faltaNegocio = true
+            mostrarEleccion = true
         } else if Self.decision == .crear {
             _ = empresa(en: container.viewContext, crear: true)
             vincularHuerfanos()
@@ -374,6 +462,9 @@ final class PersistenceController {
 
     /// El usuario confirmó que este Apple ID es el dueño. Crea una sola Empresa.
     func confirmarCreacionLocal() {
+        if faltaNegocio { Respaldo.apartarAnteriores() }
+        faltaNegocio = false
+        perdioAcceso = false
         Self.decision = .crear
         _ = empresa(en: container.viewContext, crear: true)
         vincularHuerfanos()
@@ -388,7 +479,10 @@ final class PersistenceController {
 
     /// Tras aceptar un share, entra al negocio si ya apareció la Empresa compartida.
     func revisarTrasCompartir() {
-        mostrarEleccion = empresa(en: container.viewContext, crear: false) == nil && Self.decision != .crear
+        let hay = empresa(en: container.viewContext, crear: false) != nil
+        if hay { faltaNegocio = false; perdioAcceso = false }
+        mostrarEleccion = !hay && (Self.decision != .crear || faltaNegocio)
+        if hay, Self.decision != .crear { Self.decision = esInvitado ? .unirme : .crear }
     }
 
     private static func configure(_ d: NSPersistentStoreDescription) {
@@ -410,10 +504,6 @@ final class PersistenceController {
             return compartida
         }
         if let propia = todas.first {
-            if propia.nombre == "Mi negocio" || propia.nombre == "Sus Amigos" {
-                propia.nombre = Self.nombreNegocio
-                try? ctx.save()
-            }
             return propia
         }
         guard crear else { return nil }
@@ -426,7 +516,7 @@ final class PersistenceController {
         e.id = UUID()
         e.nombre = Self.nombreNegocio
         e.creadoEn = .now
-        try? ctx.save()
+        do { try Guardado.guardar(ctx) } catch { return nil }
         return e
     }
 
@@ -452,7 +542,8 @@ final class PersistenceController {
         guard let ctx = object.managedObjectContext else { return }
         let crear = esDemo(ctx) || (ctx === container.viewContext && Self.decision == .crear)
         guard let empresa = empresa(en: ctx, crear: crear) else { return }
-        if let store = empresa.objectID.persistentStore,
+        // Crear la Empresa guarda el contexto; un objeto ya guardado no se puede reasignar (cierra la app).
+        if object.objectID.isTemporaryID, let store = empresa.objectID.persistentStore,
            store.persistentStoreCoordinator === ctx.persistentStoreCoordinator {
             ctx.assign(object, to: store)
         }
@@ -466,8 +557,8 @@ final class PersistenceController {
         let ctx = container.viewContext
         guard let empresa = empresa(en: ctx, crear: Self.decision == .crear) else { return }
         guard empresa.objectID.persistentStore == privateStore || sharedStore == nil else { return }
-        var cambios = false
-        for nombre in ["Contacto", "Venta", "Compra", "Abono", "Gasto", "Bitacora", "Usuario"] {
+        var cambios = Self.unificarEmpresas(ctx: ctx, en: privateStore)
+        for nombre in ["Contacto", "Venta", "Compra", "Abono", "Gasto", "Bitacora", "Usuario", "FondoCaja", "Equipo"] {
             let r = NSFetchRequest<NSManagedObject>(entityName: nombre)
             r.predicate = NSPredicate(format: "empresa == nil")
             if let privado = privateStore { r.affectedStores = [privado] }
@@ -476,7 +567,88 @@ final class PersistenceController {
                 cambios = true
             }
         }
-        if cambios { try? ctx.save() }
+        if cambios { Guardado.intentar(ctx) }
+    }
+
+    private static let conDatos = ["contactos", "ventas", "compras", "abonos", "gastos"]
+
+    private static func tieneDatos(_ e: Empresa) -> Bool {
+        conDatos.contains { ((e.value(forKey: $0) as? NSSet)?.count ?? 0) > 0 }
+    }
+
+    private static func empresas(_ ctx: NSManagedObjectContext, en store: NSPersistentStore?) -> [Empresa] {
+        let pedido = Empresa.fetchRequest()
+        pedido.sortDescriptors = [NSSortDescriptor(key: "creadoEn", ascending: true)]
+        if let store { pedido.affectedStores = [store] }
+        return (try? ctx.fetch(pedido)) ?? []
+    }
+
+    /// Dos equipos con la misma cuenta pudieron crear el negocio antes de sincronizar.
+    /// Se une solo si a lo más uno tiene datos. Con dos negocios de verdad decide la persona.
+    static func unificarEmpresas(ctx: NSManagedObjectContext, en store: NSPersistentStore?) -> Bool {
+        let todas = empresas(ctx, en: store)
+        let llenas = todas.filter { tieneDatos($0) }
+        guard todas.count > 1, llenas.count <= 1, let principal = llenas.first ?? todas.first else { return false }
+        for repetida in todas where repetida != principal { pasar(repetida, a: principal, ctx: ctx) }
+        return true
+    }
+
+    private static func pasar(_ repetida: Empresa, a principal: Empresa, ctx: NSManagedObjectContext) {
+        for (nombre, relacion) in repetida.entity.relationshipsByName where relacion.isToMany {
+            for objeto in (repetida.value(forKey: nombre) as? Set<NSManagedObject>) ?? [] {
+                objeto.setValue(principal, forKey: "empresa")
+            }
+        }
+        for campo in repetida.entity.attributesByName.keys where principal.value(forKey: campo) == nil {
+            principal.setValue(repetida.value(forKey: campo), forKey: campo)
+        }
+        ctx.delete(repetida)
+    }
+
+    /// Los negocios con datos, si hay más de uno. Vacío: todo normal.
+    static func detectarNegocios(ctx: NSManagedObjectContext, en store: NSPersistentStore?) -> [NegocioDetectado] {
+        let llenas = empresas(ctx, en: store).filter { tieneDatos($0) }
+        guard llenas.count > 1 else { return [] }
+        return llenas.map { e in
+            let ventas = (e.ventas as? Set<Venta>) ?? [], compras = (e.compras as? Set<Compra>) ?? []
+            return NegocioDetectado(id: e.objectID, nombre: e.nombre ?? nombreNegocio, creado: e.creadoEn,
+                                    contactos: e.contactos?.count ?? 0, ventas: ventas.count, compras: compras.count,
+                                    ultimo: (ventas.compactMap(\.fecha) + compras.compactMap(\.fecha)).max(),
+                                    equipos: ((e.equipos as? Set<Equipo>) ?? []).compactMap(\.nombre).sorted().joined(separator: ", "))
+        }
+    }
+
+    /// Aparta los demás negocios en un respaldo cada uno y los quita de la base. Si una copia falla, no quita nada.
+    static func dejarSolo(_ elegida: Empresa, ctx: NSManagedObjectContext, en store: NSPersistentStore?,
+                          copiar: (Empresa) throws -> Void) throws {
+        let otras = empresas(ctx, en: store).filter { $0 != elegida }
+        for e in otras { try copiar(e) }
+        for e in otras {
+            for (nombre, relacion) in e.entity.relationshipsByName where relacion.isToMany {
+                for objeto in (e.value(forKey: nombre) as? Set<NSManagedObject>) ?? [] { ctx.delete(objeto) }
+            }
+            ctx.delete(e)
+        }
+        try Guardado.guardar(ctx)
+    }
+
+    func quedarse(con id: NSManagedObjectID) throws {
+        let ctx = container.viewContext
+        guard let e = try ctx.existingObject(with: id) as? Empresa else { return }
+        try Self.dejarSolo(e, ctx: ctx, en: privateStore) { otra in
+            try Respaldo.copiaPrevia("Negocio apartado", ctx: ctx, soloDe: otra)
+        }
+        negociosSeparados = []
+    }
+
+    func unirNegocios() throws {
+        let ctx = container.viewContext
+        for n in negociosSeparados { try Respaldo.copiaPrevia("Antes de unir", ctx: ctx, soloDe: ctx.existingObject(with: n.id) as? Empresa) }
+        let todas = Self.empresas(ctx, en: privateStore)
+        guard let principal = todas.first else { return }
+        for e in todas.dropFirst() { Self.pasar(e, a: principal, ctx: ctx) }
+        try Guardado.guardar(ctx)
+        negociosSeparados = []
     }
 
     // MARK: - Compartir
@@ -541,8 +713,11 @@ final class PersistenceController {
             errorCarga = "iCloud desactivado"
             return
         }
-        if modoLocal {
+        if modoLocal, listo {
+            // Se conserva: al reconectar iCloud se acepta sola.
+            invitacionPendiente = metadata
             errorCarga = "Para aceptar la invitación activa iCloud en Ajustes del sistema"
+            AvisoError.shared.texto = "Recibimos la invitación. Activa iCloud en los Ajustes del equipo y vuelve a abrir la app para entrar al negocio."
             return
         }
         guard listo, sharedStore != nil else {
@@ -551,7 +726,10 @@ final class PersistenceController {
         }
         Task {
             do { try await self.aceptar(metadata) }
-            catch { self.errorCarga = error.localizedDescription }
+            catch {
+                self.errorCarga = Sincronizacion.mensaje(error)
+                AvisoError.shared.texto = Sincronizacion.mensaje(error)
+            }
         }
     }
 
@@ -570,10 +748,31 @@ final class PersistenceController {
             object: contenedor.persistentStoreCoordinator,
             queue: .main
         ) { _ in
-            MainActor.assumeIsolated {
-                guard PersistenceController.decision == .unirme else { return }
-                PersistenceController.shared.revisarTrasCompartir()
+            MainActor.assumeIsolated { PersistenceController.shared.programarRevisionRemota() }
+        }
+    }
+
+    @ObservationIgnored private var revisionRemota: Task<Void, Never>?
+
+    /// Llegaron cambios de iCloud. Se espera un momento para revisar el lote completo una sola vez.
+    private func programarRevisionRemota() {
+        // El negocio llegó de otro equipo: entra solo, sin crear otro.
+        if mostrarEleccion { revisarTrasCompartir() }
+        revisionRemota?.cancel()
+        revisionRemota = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, listo, !enDemo else { return }
+            let ctx = container.viewContext
+            if empresa(en: ctx, crear: false) == nil {
+                // El dueño retiró el acceso, o se cerró la sesión: no se enseña una app vacía.
+                perdioAcceso = Self.decision == .unirme
+                faltaNegocio = Self.decision == .crear
+                mostrarEleccion = true
+                return
             }
+            if Self.unificarEmpresas(ctx: ctx, en: privateStore) { Guardado.intentar(ctx) }
+            negociosSeparados = Self.detectarNegocios(ctx: ctx, en: privateStore)
+            if negociosSeparados.isEmpty { Integridad.shared.programar() }
         }
     }
 
@@ -606,6 +805,51 @@ final class PersistenceController {
         }
     }
 
+    // MARK: - Reabrir
+
+    /// Cierra la base y la vuelve a abrir, por ejemplo tras un error o cuando regresa iCloud.
+    func reabrir() async {
+        guard !cambiandoBase else { return }
+        cambiandoBase = true
+        // Las pantallas sueltan sus datos antes de cerrar la base.
+        try? await Task.sleep(for: .milliseconds(400))
+        if let observadorRemoto { NotificationCenter.default.removeObserver(observadorRemoto) }
+        observadorRemoto = nil
+        let coordinador = container.persistentStoreCoordinator
+        for store in coordinador.persistentStores { try? coordinador.remove(store) }
+        soltarStoresCargados()
+        listo = false
+        reintentoEnCurso = false
+        modoLocal = false
+        puedeReconectar = false
+        errorCarga = nil
+        fallaApertura = nil
+        let nuevo = NSPersistentCloudKitContainer(name: "Negocio", managedObjectModel: Self.modelo)
+        container = nuevo
+        contextoActivo = nuevo.viewContext
+        cambiandoBase = false
+        vigilarArranque()
+        await preparar()
+    }
+
+    /// Mira si ya hay iCloud. Si la app abrió sin él, ofrece reconectar.
+    func revisarICloud() async {
+        guard Self.usarICloud, !enMemoria else { return }
+        estadoCuenta = await Self.consultarCuenta()
+        puedeReconectar = listo && modoLocal && estadoCuenta == .available
+    }
+
+    /// Alguien cerró sesión o cambió de cuenta en el equipo: primero una copia, luego se revisa.
+    private func observarCuenta() {
+        guard Self.usarICloud else { return }
+        observadorCuenta = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                RespaldoAutomatico.shared.hacer()
+                await PersistenceController.shared.revisarICloud()
+            }
+        }
+    }
+
     // MARK: - Demostración
 
     /// Abre un NSPersistentContainer en memoria, carga ejemplos y no toca el store real ni CloudKit.
@@ -624,16 +868,26 @@ final class PersistenceController {
             return false
         }
         prepararContexto(demo.viewContext)
+        // Primero se quitan las pantallas y después se cambia la base. Hacerlo junto cerraba la app en Mac.
+        cambiandoBase = true
+        try? await Task.sleep(for: .milliseconds(400))
         contenedorDemo = demo
         contextoActivo = demo.viewContext
         enDemo = true
         mostrarEleccion = false
+        _ = empresa(en: demo.viewContext, crear: true)
         DatosEjemplo.cargar(ctx: demo.viewContext)
+        Navegacion.shared.seccion = .inicio
+        cambiandoBase = false
         return true
     }
 
     /// Vuelve a los datos reales y pide el PIN. La demo no deja el negocio abierto.
-    func salirDeDemostracion() {
+    func salirDeDemostracion() async {
+        guard enDemo, !cambiandoBase else { return }
+        cambiandoBase = true
+        try? await Task.sleep(for: .milliseconds(400))
+        defer { cambiandoBase = false }
         contextoActivo = container.viewContext
         enDemo = false
         contenedorDemo = nil

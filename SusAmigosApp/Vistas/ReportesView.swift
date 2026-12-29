@@ -8,7 +8,7 @@ import CoreData
 import PDFKit
 
 enum TipoReporte: String, CaseIterable, Identifiable {
-    case ventasDia, comprasVentasDia, porCliente, porProveedor, estadoCuenta, utilidad, porCobrar, porPagar, gastos
+    case ventasDia, comprasVentasDia, porCliente, porProveedor, estadoCuenta, utilidad, porCobrar, porPagar, gastos, bitacora
     var id: String { rawValue }
     var titulo: String {
         switch self {
@@ -21,6 +21,7 @@ enum TipoReporte: String, CaseIterable, Identifiable {
         case .porCobrar: "Cuentas por cobrar"
         case .porPagar: "Cuentas por pagar"
         case .gastos: "Gastos del mes"
+        case .bitacora: "Bitácora"
         }
     }
     var icono: String {
@@ -34,6 +35,7 @@ enum TipoReporte: String, CaseIterable, Identifiable {
         case .porCobrar: "arrow.down.circle"
         case .porPagar: "arrow.up.circle"
         case .gastos: "creditcard"
+        case .bitacora: "clock.arrow.circlepath"
         }
     }
 }
@@ -51,11 +53,13 @@ struct ReportesView: View {
     @State private var hasta = Date()
     @State private var elegirContacto = false
     @State private var formato: FormatoPDF = FormatoPDF(rawValue: UserDefaults.standard.string(forKey: Pref.formatoImpresion) ?? "") ?? .carta
+    @State private var filtroDispositivo = "Todos"
+    @State private var equipos: [String] = []
 
     private var reporte: Reporte? {
         switch tipo {
-        case .ventasDia: return Reportes.ventasDelDia(dia, ctx: ctx)
-        case .comprasVentasDia: return Reportes.comprasYVentas(dia, ctx: ctx)
+        case .ventasDia: return Reportes.ventasDelDia(dia, dispositivo: filtroDispositivo, ctx: ctx)
+        case .comprasVentasDia: return Reportes.comprasYVentas(dia, dispositivo: filtroDispositivo, ctx: ctx)
         case .porCliente: return Reportes.porContacto(.cliente, desde: desde, hasta: hasta, ctx: ctx)
         case .porProveedor: return Reportes.porContacto(.proveedor, desde: desde, hasta: hasta, ctx: ctx)
         case .estadoCuenta:
@@ -65,6 +69,7 @@ struct ReportesView: View {
         case .porCobrar: return Reportes.saldos(.cliente, ctx: ctx)
         case .porPagar: return Reportes.saldos(.proveedor, ctx: ctx)
         case .gastos: return Reportes.gastosDelMes(mes, ctx: ctx)
+        case .bitacora: return Reportes.bitacora(desde: desde, hasta: hasta, dispositivo: filtroDispositivo, ctx: ctx)
         }
     }
 
@@ -110,6 +115,8 @@ struct ReportesView: View {
             .fondoApp()
             .navigationTitle("Reportes")
             .tituloCompacto()
+            .botonAyuda("reportes")
+            .onAppear(perform: cargarEquipos)
             .sheet(isPresented: $elegirContacto) { SelectorContacto(tipo: tipoContacto, seleccion: $contacto) }
         }
     }
@@ -155,6 +162,7 @@ struct ReportesView: View {
             switch tipo {
             case .ventasDia, .comprasVentasDia:
                 SelectorDia(dia: $dia)
+                filtroEquipo
             case .utilidad, .gastos:
                 SelectorMes(mes: $mes)
             case .estadoCuenta:
@@ -164,12 +172,32 @@ struct ReportesView: View {
                 }
             case .porCliente, .porProveedor:
                 fechasPeriodo
+            case .bitacora:
+                fechasPeriodo
+                filtroEquipo
             case .porCobrar, .porPagar:
                 Text("Todos los saldos pendientes a hoy").font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Filtro opcional. "Todos" no recorta. "—" deja solo los registros viejos, sin equipo.
+    private var filtroEquipo: some View {
+        Menu {
+            Picker("Dispositivo", selection: $filtroDispositivo) {
+                Text("Todos los dispositivos").tag("Todos")
+                ForEach(equipos, id: \.self) { Text($0).tag($0) }
+            }
+        } label: {
+            Label(filtroDispositivo == "Todos" ? "Dispositivo" : filtroDispositivo, systemImage: "ipad.and.iphone")
+        }
+        .onAppear(perform: cargarEquipos)
+    }
+
+    private func cargarEquipos() {
+        equipos = Dispositivo.usados(ctx: ctx)
     }
 }
 
@@ -181,11 +209,10 @@ struct VistaPreviaReporte: View {
     // Se generan los DOS formatos una sola vez (PDF + imágenes de cada página).
     // Cambiar entre Hoja y Ticket solo cambia qué imagen se muestra: no se genera ni se recarga nada.
     // (Antes se usaba PDFView, que se trababa al cambiar a un documento de otro tamaño.)
-    @State private var listos: [FormatoPDF: PDFListo] = [:]
+    @State private var actual: PDFListo?
     @State private var urlCSV: URL?
 
     private var clave: Int { reporte.huella(.carta) }
-    private var actual: PDFListo? { listos[formato] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -220,7 +247,8 @@ struct VistaPreviaReporte: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
             Group {
                 if let a = actual {
-                    PaginasPDF(paginas: a.paginas, ancho: formato == .ticket ? 340 : 820)
+                    PaginasPDF(pdf: a, ancho: formato == .ticket ? 340 : 820)
+                        .id("\(clave)-\(formato.rawValue)")
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -228,68 +256,63 @@ struct VistaPreviaReporte: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.secondary.opacity(0.12))
         }
-        .task(id: clave) { preparar() }
+        .task(id: "\(clave)-\(formato.rawValue)") { preparar() }
     }
 
     private func preparar() {
         let negocio = PersistenceController.shared.nombreVisible
-        var nuevos: [FormatoPDF: PDFListo] = [:]
-        // Primero el que se está viendo, para que aparezca rápido.
-        let orden = [formato] + FormatoPDF.allCases.filter { $0 != formato }
-        for f in orden {
-            let datos = GeneradorPDF.generar(reporte, formato: f, negocio: negocio)
-            nuevos[f] = PDFListo(data: datos,
-                                 paginas: PDFListo.imagenes(datos),
-                                 url: Impresora.archivo(datos, nombre: f == .ticket ? reporte.archivo + "-ticket" : reporte.archivo))
-            if f == formato { listos = nuevos }   // muestra el actual sin esperar al otro
-        }
-        listos = nuevos
+        // Solo el formato que se está viendo: un reporte largo en los dos a la vez llenaba la memoria.
+        let datos = GeneradorPDF.generar(reporte, formato: formato, negocio: negocio)
+        actual = PDFListo(data: datos,
+                          url: Impresora.archivo(datos, nombre: formato == .ticket ? reporte.archivo + "-ticket" : reporte.archivo))
         urlCSV = Impresora.archivoCSV(reporte)
     }
 }
 
-/// Un formato ya listo: el PDF (para imprimir/compartir) y cada página como imagen (para la vista previa).
+/// Un formato ya listo. Las páginas se dibujan una por una, al aparecer en pantalla.
 struct PDFListo {
     let data: Data
-    let paginas: [CGImage]
     let url: URL?
+    private let documento: CGPDFDocument?
 
-    static func imagenes(_ data: Data) -> [CGImage] {
-        guard let prov = CGDataProvider(data: data as CFData),
-              let doc = CGPDFDocument(prov), doc.numberOfPages > 0 else { return [] }
-        var res: [CGImage] = []
-        for i in 1...doc.numberOfPages {
-            guard let pag = doc.page(at: i) else { continue }
-            let caja = pag.getBoxRect(.mediaBox)
-            let escala = min(3, 1300 / max(caja.width, 1))
-            let w = Int(caja.width * escala), h = Int(caja.height * escala)
-            guard w > 0, h > 0,
-                  let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { continue }
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            ctx.scaleBy(x: escala, y: escala)
-            ctx.translateBy(x: -caja.minX, y: -caja.minY)
-            ctx.drawPDFPage(pag)
-            if let img = ctx.makeImage() { res.append(img) }
-        }
-        return res
+    init(data: Data, url: URL?) {
+        self.data = data
+        self.url = url
+        documento = CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+    }
+
+    var paginas: Int { documento?.numberOfPages ?? 0 }
+
+    func tamano(_ i: Int) -> CGSize { documento?.page(at: i)?.getBoxRect(.mediaBox).size ?? CGSize(width: 612, height: 792) }
+
+    func imagen(_ i: Int) -> CGImage? {
+        guard let pag = documento?.page(at: i) else { return nil }
+        let caja = pag.getBoxRect(.mediaBox)
+        // Un ticket larguísimo se ve con menos detalle; el PDF que se imprime no cambia.
+        let escala = min(3, 1300 / max(caja.width, 1), 12_000 / max(caja.height, 1))
+        let w = Int(caja.width * escala), h = Int(caja.height * escala)
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: escala, y: escala)
+        ctx.translateBy(x: -caja.minX, y: -caja.minY)
+        ctx.drawPDFPage(pag)
+        return ctx.makeImage()
     }
 }
 
-/// Vista previa ligera: las páginas como imágenes en un scroll (sin PDFView).
+/// Vista previa ligera: solo tiene en memoria las páginas que se están viendo.
 struct PaginasPDF: View {
-    let paginas: [CGImage]
+    let pdf: PDFListo
     let ancho: CGFloat
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                ForEach(paginas.indices, id: \.self) { i in
-                    Image(decorative: paginas[i], scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
+                ForEach(0..<pdf.paginas, id: \.self) { i in
+                    PaginaPDF(pdf: pdf, numero: i + 1)
                         .frame(maxWidth: ancho)
                         .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
                 }
@@ -300,12 +323,19 @@ struct PaginasPDF: View {
     }
 }
 
-// MARK: - Visor PDF
-// Solo recarga el documento cuando cambia el contenido (antes se recargaba en cada redibujo y,
-// al cambiar de Hoja a Ticket, se quedaba con el zoom de la hoja: el ticket salía enorme o cortado).
-
-final class EstadoPDF {
-    var huella: Int = 0
+private struct PaginaPDF: View {
+    let pdf: PDFListo
+    let numero: Int
+    @State private var imagen: CGImage?
+    var body: some View {
+        let t = pdf.tamano(numero)
+        Group {
+            if let imagen { Image(decorative: imagen, scale: 1).resizable().interpolation(.high) } else { Color.white }
+        }
+        .aspectRatio(t.width / max(t.height, 1), contentMode: .fit)
+        .onAppear { if imagen == nil { imagen = pdf.imagen(numero) } }
+        .onDisappear { imagen = nil }
+    }
 }
 
 extension Reporte {
@@ -321,51 +351,6 @@ extension Reporte {
     }
 }
 
-#if canImport(UIKit)
-struct PDFVista: UIViewRepresentable {
-    let data: Data
-    let clave: Int
-    func makeCoordinator() -> EstadoPDF { EstadoPDF() }
-    func makeUIView(context: Context) -> PDFView {
-        let v = PDFView()
-        v.displayMode = .singlePageContinuous
-        v.displaysPageBreaks = true
-        v.backgroundColor = .clear
-        return v
-    }
-    func updateUIView(_ v: PDFView, context: Context) {
-        let nueva = clave
-        guard nueva != context.coordinator.huella else { return }
-        context.coordinator.huella = nueva
-        v.document = PDFDocument(data: data)
-        v.autoScales = true
-        v.scaleFactor = v.scaleFactorForSizeToFit
-        if let primera = v.document?.page(at: 0) { v.go(to: primera) }
-    }
-}
-#else
-struct PDFVista: NSViewRepresentable {
-    let data: Data
-    let clave: Int
-    func makeCoordinator() -> EstadoPDF { EstadoPDF() }
-    func makeNSView(context: Context) -> PDFView {
-        let v = PDFView()
-        v.displayMode = .singlePageContinuous
-        v.displaysPageBreaks = true
-        v.backgroundColor = .clear
-        return v
-    }
-    func updateNSView(_ v: PDFView, context: Context) {
-        let nueva = clave
-        guard nueva != context.coordinator.huella else { return }
-        context.coordinator.huella = nueva
-        v.document = PDFDocument(data: data)
-        v.autoScales = true
-        v.scaleFactor = v.scaleFactorForSizeToFit
-        if let primera = v.document?.page(at: 0) { v.go(to: primera) }
-    }
-}
-#endif
 /// Hoja modal con vista previa e impresión (tickets de venta, estados de cuenta).
 struct HojaImpresion: View {
     let titulo: String
